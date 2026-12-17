@@ -13,27 +13,34 @@ export default function BackupControls({
   const inputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <section className="card card-pad backup-card" aria-label="Your data and backups">
+    <section className="card card-pad backup-card" aria-label="Club database backups">
       <div className="spread" style={{ flexWrap: "wrap", gap: 12 }}>
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="eyebrow">Your data · stays on this device</div>
-          <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em", marginTop: 3 }}>Backups</h3>
-          <p className="muted" style={{ fontSize: 12.5, marginTop: 6, maxWidth: 520, lineHeight: 1.5 }}>
-            Save one file with your matches, rating, RSVPs and unfinished match. Restore it anytime, or move it to your phone.
+          <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em", marginTop: 3 }}>Club database backups</h3>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 6, maxWidth: 590, lineHeight: 1.5 }}>
+            Save one versioned file with the whole club database: settings, players, venues and courts, sessions,
+            matches, rating ledger, events, tournaments, activity and live match snapshots. A restore validates the
+            entire file and keeps a safety copy of the current database on this device before replacing it.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="btn btn-ink sm" onClick={onExport}><Download size={14} /> Save backup</button>
-          <button className="btn btn-ghost sm" onClick={() => inputRef.current?.click()}><Upload size={14} /> Restore backup</button>
+          <button type="button" className="btn btn-ink sm" onClick={onExport}>
+            <Download size={14} /> Save backup
+          </button>
+          <button type="button" className="btn btn-ghost sm" onClick={() => inputRef.current?.click()}>
+            <Upload size={14} /> Restore backup
+          </button>
           <input
             ref={inputRef}
             type="file"
             accept="application/json,.json"
             hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0];
+            aria-label="Choose a Dinkr backup file to restore"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
               if (file) onImport(file);
-              e.target.value = "";
+              event.target.value = "";
             }}
           />
         </div>

@@ -1,5 +1,25 @@
 import { TrendingDown, TrendingUp } from "lucide-react";
-import { initials, playerColor, type Player } from "../data";
+
+const initials = (name: string) =>
+  name
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase())
+    .join("");
+
+const COLOR_PALETTE = ["#7fb800", "#ff6b4a", "#4aa8ff", "#b15cff", "#ffb020", "#12b5a5", "#ff4a8d", "#5a6bff"];
+
+const playerColor = (name: string): string => {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return COLOR_PALETTE[h % COLOR_PALETTE.length];
+};
+
+export interface AvatarPerson {
+  name: string;
+  color?: string;
+}
 
 export function Avatar({
   name,
@@ -27,7 +47,7 @@ export function Avatar({
   );
 }
 
-export function AvatarStack({ players, max = 4, size = "sm" }: { players: (Player | string)[]; max?: number; size?: "sm" | "md" }) {
+export function AvatarStack({ players, max = 4, size = "sm" }: { players: (AvatarPerson | string)[]; max?: number; size?: "sm" | "md" }) {
   const shown = players.slice(0, max);
   const extra = players.length - shown.length;
   return (

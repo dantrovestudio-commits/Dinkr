@@ -1,12 +1,49 @@
+import { useState } from "react";
 import { useRegisterSW } from "virtual:pwa-register/react";
-import { RefreshCw, X } from "lucide-react";
+import UpdateBanner from "./UpdateBanner";
+
+function UpdateAvailable({
+  workActive,
+  workLabel,
+  criticalWritePending,
+  onUpdate,
+  onDismiss,
+}: {
+  workActive: boolean;
+  workLabel: string;
+  criticalWritePending: boolean;
+  onUpdate: () => void;
+  onDismiss: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <UpdateBanner
+      workActive={workActive}
+      workLabel={workLabel}
+      criticalWritePending={criticalWritePending}
+      confirming={confirming}
+      onConfirm={() => setConfirming(true)}
+      onCancelConfirm={() => setConfirming(false)}
+      onUpdateNow={onUpdate}
+      onDismiss={onDismiss}
+    />
+  );
+}
 
 /**
- * Shows a banner when a new version has been downloaded and is waiting.
- * Nothing is applied automatically: the update only happens when the user
- * presses the button, and never while a match is in progress.
+ * Connects the PWA registration state to the update banner. While
+ * `needRefresh` is false nothing renders; when a new service worker is waiting
+ * the host gets an explicit, two-step confirmation (PRD §14.6).
  */
-export default function UpdatePrompt({ matchActive }: { matchActive: boolean }) {
+export default function UpdatePrompt({
+  workActive,
+  workLabel = "match",
+  criticalWritePending = false,
+}: {
+  workActive: boolean;
+  workLabel?: string;
+  criticalWritePending?: boolean;
+}) {
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
@@ -19,26 +56,12 @@ export default function UpdatePrompt({ matchActive }: { matchActive: boolean }) 
   if (!needRefresh) return null;
 
   return (
-    <div className="update-banner" role="status" aria-live="polite">
-      <span className="ub-ico" aria-hidden><RefreshCw size={18} /></span>
-      <span className="ub-text">
-        <b>Update available</b>
-        <span className="ub-note">
-          {matchActive
-            ? "Finish your match first — Dinkr keeps the current version until you update."
-            : "A new version of Dinkr is ready. Apply it now?"}
-        </span>
-      </span>
-      <button
-        className="btn btn-primary sm"
-        disabled={matchActive}
-        onClick={() => updateServiceWorker(true)}
-      >
-        {matchActive ? "Finish match to update" : "Update now"}
-      </button>
-      <button className="icon-btn ub-close" aria-label="Dismiss update" onClick={() => setNeedRefresh(false)}>
-        <X size={16} />
-      </button>
-    </div>
+    <UpdateAvailable
+      workActive={workActive}
+      workLabel={workLabel}
+      criticalWritePending={criticalWritePending}
+      onUpdate={() => updateServiceWorker(true)}
+      onDismiss={() => setNeedRefresh(false)}
+    />
   );
 }

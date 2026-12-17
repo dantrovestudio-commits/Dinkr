@@ -1,14 +1,31 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
-  Activity, ArrowRight, CalendarDays, ChevronRight, Clock3, Eye, Flame, MapPin,
-  Play, Radio, Sparkles, Swords, Target, Trophy, Users, Zap,
+  Activity,
+  ArrowRight,
+  CalendarDays,
+  ChevronRight,
+  Clock3,
+  MapPin,
+  Play,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Swords,
+  Trophy,
+  Users,
+  Volleyball,
+  Zap,
 } from "lucide-react";
-import {
-  EVENTS, HERO_PHOTO, LIVE_PRESETS, PLAYERS, WEEK_ACTIVITY, YOU,
-  type LiveGamePreset, type RecordedMatch,
-} from "../data";
-import { Avatar, AvatarStack, RatingRing, Sparkline, Trend } from "./ui";
+import heroPhoto from "../assets/hero-court.jpg";
+import { deriveDashboardOverview } from "../domain/overview";
+import type { ClubDatabase, Event, Match, OpenPlaySession } from "../domain/types";
+import type { ModuleRoute } from "../hooks/useHashRoute";
+import { Avatar } from "./ui";
 
+/**
+ * Legacy type kept so the quarantined pre-v2 Leaderboard component still
+ * compiles. It is not used by the new club experience.
+ */
 export interface DerivedStats {
   rating: number;
   winRate: number;
@@ -18,51 +35,182 @@ export interface DerivedStats {
   losses: number;
 }
 
-function useCountdown() {
-  const target = useMemo(() => {
-    const t = new Date();
-    t.setHours(19, 0, 0, 0);
-    if (t.getTime() <= Date.now()) t.setDate(t.getDate() + 1);
-    return t;
-  }, []);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  const diff = Math.max(0, target.getTime() - now);
-  const h = Math.floor(diff / 3_600_000);
-  const m = Math.floor((diff % 3_600_000) / 60_000);
-  const s = Math.floor((diff % 60_000) / 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+function parseLocalDate(date: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 }
 
+function eventDateParts(date: string): { day: string; month: string; weekday: string } {
+  const parsed = parseLocalDate(date);
+  if (!parsed) return { day: "–", month: "", weekday: "" };
+  return {
+    day: String(parsed.getDate()),
+    month: MONTHS[parsed.getMonth()] ?? "",
+    weekday: WEEKDAYS[parsed.getDay()] ?? "",
+  };
+}
+
+function formatLocalDate(date: string): string {
+  const parsed = parseLocalDate(date);
+  if (!parsed) return date;
+  return parsed.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  return parsed.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function sideName(match: Match, side: "A" | "B"): string {
+  const names = match.sides[side].players.map((player) => player.name.trim()).filter(Boolean);
+  if (names.length > 0) return names.join(" & ");
+  const label = match.sides[side].label.trim();
+  return label || `Side ${side}`;
+}
+
+function gamesSummary(match: Match): string {
+  if (match.games.length === 0) return "No games recorded";
+  return match.games
+    .slice()
+    .sort((a, b) => a.gameNumber - b.gameNumber)
+    .map((game) => `${game.scoreA}–${game.scoreB}`)
+    .join(", ");
+}
+
+function EmptyBlock({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
+  return (
+    <div className="empty-block">
+      <span className="empty-ico" aria-hidden>{icon}</span>
+      <div style={{ minWidth: 0 }}>
+        <b className="display">{title}</b>
+        <p className="muted">{text}</p>
+      </div>
+    </div>
+  );
+}
+
+export type DashboardDataState = "new" | "stored" | "restored" | "recovered";
+
 export default function Dashboard({
-  stats, history, onNewSession, onWatchLive, goEvents, goLeaderboard, toast,
+  db,
+  navigate,
+  dataState = "stored",
 }: {
-  stats: DerivedStats;
-  history: RecordedMatch[];
-  onNewSession: () => void;
-  onWatchLive: (p: LiveGamePreset) => void;
-  goEvents: () => void;
-  goLeaderboard: () => void;
-  toast: (msg: string) => void;
+  db: ClubDatabase;
+  navigate: (route: ModuleRoute) => void;
+  dataState?: DashboardDataState;
 }) {
-  const countdown = useCountdown();
-  const [selDay, setSelDay] = useState<number | null>(null);
-  const todayIdx = (new Date().getDay() + 6) % 7;
-  const totalMinutes = WEEK_ACTIVITY.reduce((s, d) => s + d.minutes, 0);
-  const bestDay = WEEK_ACTIVITY.reduce((a, d) => (d.minutes > a.minutes ? d : a), WEEK_ACTIVITY[0]);
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-  const firstName = YOU.name.split(" ")[0];
+  const overview = useMemo(() => deriveDashboardOverview(db), [db]);
+  const nextSession = overview.sessions[0] ?? null;
+  const [greeting] = useState(() => {
+    const hour = new Date().getHours();
+    return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  });
+  const clubName = db.settings.clubName.trim();
+
+  const venueName = (venueId: string | null): string => {
+    if (!venueId) return "Venue not assigned";
+    return db.venues.find((venue) => venue.id === venueId)?.name ?? "Venue not assigned";
+  };
+
+  const sessionVenue = (session: OpenPlaySession): string => venueName(session.venueId);
+  const eventVenue = (event: Event): string => venueName(event.venueId);
+
+  const rating = overview.ratingOverview;
+  const isEmptyClub =
+    overview.registeredPlayers === 0 &&
+    overview.completedMatches === 0 &&
+    overview.eventsTotal === 0 &&
+    overview.tournamentsTotal === 0 &&
+    overview.sessions.length === 0;
+  const stateChip =
+    dataState === "recovered"
+      ? "Recovered · empty club database"
+      : dataState === "restored"
+        ? "Restored from backup"
+        : dataState === "new"
+          ? "New empty club database"
+          : isEmptyClub
+            ? "Empty club database on this device"
+            : "Local-first club database";
+  const heroSub =
+    dataState === "recovered"
+      ? "This new empty club database was created during recovery. The unreadable data was preserved in a rescue copy on this device first."
+      : dataState === "restored"
+        ? "Showing the records restored from your backup file. Every metric on this screen is derived from the canonical records stored on this device."
+        : isEmptyClub
+          ? "No demo players, matches, events or ratings are pre-filled. Add real records as each module becomes available — everything on this screen is derived from what is stored on this device."
+          : "Every metric on this screen is derived from the canonical records stored on this device. Nothing is pre-filled or estimated.";
+
+  const modules: Array<{
+    id: ModuleRoute;
+    title: string;
+    text: string;
+    icon: ReactNode;
+    background: string;
+    color: string;
+  }> = [
+    {
+      id: "players",
+      title: "Players",
+      text: `${overview.registeredPlayers} stored · club directory and divisions`,
+      icon: <Users size={19} />,
+      background: "var(--lime)",
+      color: "var(--ink)",
+    },
+    {
+      id: "open-play",
+      title: "Open Play",
+      text: `${overview.plannedSessions + overview.activeSessions} planned or active session${overview.plannedSessions + overview.activeSessions === 1 ? "" : "s"} stored`,
+      icon: <Play size={19} />,
+      background: "#ffe4da",
+      color: "#e64f2e",
+    },
+    {
+      id: "ratings",
+      title: "Ratings",
+      text: `${db.ratingApplications.length} rating ledger entr${db.ratingApplications.length === 1 ? "y" : "ies"} stored`,
+      icon: <Trophy size={19} />,
+      background: "#e8f3ff",
+      color: "#2b7de0",
+    },
+    {
+      id: "events",
+      title: "Events",
+      text: `${overview.eventsTotal} event${overview.eventsTotal === 1 ? "" : "s"} stored`,
+      icon: <CalendarDays size={19} />,
+      background: "#241b00",
+      color: "#ffb020",
+    },
+    {
+      id: "tournaments",
+      title: "Tournaments",
+      text: `${overview.tournamentsTotal} tournament${overview.tournamentsTotal === 1 ? "" : "s"} stored`,
+      icon: <Swords size={19} />,
+      background: "#eefbcc",
+      color: "#5d7d08",
+    },
+    {
+      id: "settings",
+      title: "Settings",
+      text: "Club configuration, default divisions and backups",
+      icon: <Settings size={19} />,
+      background: "var(--paper-2)",
+      color: "var(--ink-soft)",
+    },
+  ];
 
   return (
     <div className="view-enter">
       {/* ——— Hero + next session ——— */}
       <div className="hero">
-        <section className="hero-main" aria-label="Welcome">
+        <section className="hero-main" aria-label="Club overview">
           <svg className="hero-court-lines" width="340" height="260" viewBox="0 0 340 260" fill="none" aria-hidden>
             <rect x="10" y="10" width="320" height="240" rx="6" stroke="#fff" strokeWidth="3" />
             <line x1="170" y1="10" x2="170" y2="250" stroke="#fff" strokeWidth="3" />
@@ -72,308 +220,369 @@ export default function Dashboard({
           </svg>
           <div>
             <span className="chip lime" style={{ marginBottom: 16 }}>
-              <Flame size={13} /> {stats.streak}-match win streak
+              {isEmptyClub || dataState === "restored" || dataState === "recovered" ? <ShieldCheck size={13} /> : <Sparkles size={13} />}
+              {stateChip}
             </span>
-            <h1>{greeting}, {firstName}.<br />Ready to <span className="hl">dink</span>?</h1>
-            <p className="sub">Your next run is tonight at Riverside. Track every rally live, keep your rating climbing, and never miss a match point.</p>
+            <h1>{greeting}, host.<br />Run your <span className="hl">club</span> here.</h1>
+            <p className="sub">
+              {clubName ? `${clubName} · ` : ""}
+              {heroSub}
+            </p>
             <div className="hero-actions">
-              <button className="btn btn-primary lg" onClick={onNewSession}>
-                <Play size={17} strokeWidth={2.6} /> Start live session
+              <button className="btn btn-primary lg" onClick={() => navigate("players")}>
+                <Users size={17} strokeWidth={2.6} /> Open players
               </button>
-              <button className="btn lg" style={{ background: "rgba(255,255,255,.12)", color: "#fff", borderColor: "rgba(255,255,255,.2)" }} onClick={goEvents}>
-                <CalendarDays size={17} /> Browse events
+              <button
+                className="btn lg"
+                style={{ background: "rgba(255,255,255,.12)", color: "#fff", borderColor: "rgba(255,255,255,.2)" }}
+                onClick={() => navigate("open-play")}
+              >
+                <Play size={17} /> Open Play
               </button>
             </div>
           </div>
           <div className="hero-meta">
-            <div className="hm"><b>{stats.rating.toFixed(2)} <TrendingUpSmall /></b><span>Dinkr rating</span></div>
-            <div className="hm"><b>{Math.round(stats.winRate * 100)}%</b><span>Win rate</span></div>
-            <div className="hm"><b>{stats.wins}W · {stats.losses}L</b><span>Career record</span></div>
-            <div className="hm"><b>{Math.floor(totalMinutes / 60)}h {totalMinutes % 60}m</b><span>On court this week</span></div>
+            <div className="hm"><b>{overview.registeredPlayers}</b><span>Registered players</span></div>
+            <div className="hm"><b>{overview.activePlayers}</b><span>Active players</span></div>
+            <div className="hm"><b>{overview.completedMatches}</b><span>Completed matches</span></div>
+            <div className="hm"><b>{overview.upcomingEvents}</b><span>Upcoming events</span></div>
           </div>
         </section>
 
-        <section className="card next-card" aria-label="Next session">
+        <section className="card next-card" aria-label="Next Open Play session">
           <div className="next-photo">
-            <img src={HERO_PHOTO} alt="Outdoor pickleball courts" loading="lazy"
-              onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }} />
-            <div className="next-datebadge"><b>16</b><span>DEC · TUE</span></div>
-            <span className="chip lime" style={{ position: "absolute", top: 12, right: 12, zIndex: 2 }}>
-              <Users size={12} /> RSVP'd
-            </span>
+            <img
+              src={heroPhoto}
+              alt="Pickleball court"
+              loading="lazy"
+              onError={(event) => { (event.target as HTMLImageElement).style.display = "none"; }}
+            />
+            <span className="chip lime next-photo-chip"><CalendarDays size={12} /> Open Play</span>
           </div>
-          <div style={{ padding: "16px 20px 18px", display: "flex", flexDirection: "column", gap: 12, flex: 1 }}>
-            <div className="spread">
-              <div>
-                <div className="eyebrow">Next session</div>
-                <h3 className="display" style={{ fontSize: 19, letterSpacing: "-.02em", marginTop: 4 }}>Tuesday Night Dink-Off</h3>
-              </div>
-              <span className="countdown" title="Starts at 7:00 PM">
-                <Clock3 size={13} style={{ verticalAlign: -2, marginRight: 5 }} />{countdown}
-              </span>
-            </div>
-            <div className="event-meta" style={{ marginTop: 0 }}>
-              <span><MapPin size={14} /> Riverside Courts · 7:00 – 9:30 PM</span>
-              <span><Users size={14} /> Hosted by Maya Chen · 3 courts booked</span>
-            </div>
-            <div>
-              <div className="spread" style={{ marginBottom: 7 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 700 }}>13 of 16 spots filled</span>
-                <span className="almost-full">3 spots left</span>
-              </div>
-              <div className="spotbar"><i style={{ width: "81%" }} /></div>
-            </div>
-            <div style={{ borderTop: "1px dashed var(--line)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-              <div className="eyebrow">Tonight's rotation</div>
-              {[
-                { court: "Court 3 · 7:20 PM", match: "You + Maya vs Priya + Sam" },
-                { court: "Court 1 · 7:40 PM", match: "Jordan + Sofia vs Kenji + Diego" },
-              ].map((r) => (
-                <div key={r.court} className="spread" style={{ fontSize: 13 }}>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontWeight: 700 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: 3, background: "var(--lime-deep)", display: "inline-block" }} />{r.match}
-                  </span>
-                  <span className="muted mono" style={{ fontSize: 11.5, fontWeight: 700 }}>{r.court}</span>
+          <div className="next-body">
+            {nextSession ? (
+              <>
+                <div className="spread" style={{ alignItems: "flex-start" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="eyebrow">Next Open Play session</div>
+                    <h3 className="display next-title">{nextSession.name}</h3>
+                  </div>
+                  <span className="chip">{nextSession.status === "active" ? "Active" : "Planned"}</span>
                 </div>
-              ))}
-            </div>
-            <div className="spread" style={{ marginTop: "auto" }}>
-              <AvatarStack players={[PLAYERS[0], PLAYERS[1], PLAYERS[3], YOU]} max={4} />
-              <button className="btn btn-ink sm" onClick={() => toast("You're on the list — court assignments post at 6:30 PM.")}>
-                View details <ArrowRight size={14} />
-              </button>
-            </div>
+                <div className="event-meta" style={{ marginTop: 0 }}>
+                  <span><Clock3 size={14} /> {formatLocalDate(nextSession.date)} · {nextSession.startTime}{nextSession.endTime ? `–${nextSession.endTime}` : ""}</span>
+                  <span><MapPin size={14} /> {sessionVenue(nextSession)}</span>
+                  <span><Users size={14} /> {nextSession.format === "doubles" ? "Doubles" : "Singles"}</span>
+                </div>
+                <button className="btn btn-ink sm next-action" onClick={() => navigate("open-play")}>
+                  Open Open Play <ArrowRight size={14} />
+                </button>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="eyebrow">Next session</div>
+                  <h3 className="display next-title">Nothing scheduled yet</h3>
+                </div>
+                <p className="muted next-empty-text">
+                  No sessions are pre-filled. Planned and active Open Play sessions will appear here once session
+                  creation is available.
+                </p>
+                <button className="btn btn-ink sm next-action" onClick={() => navigate("open-play")}>
+                  Open Open Play <ArrowRight size={14} />
+                </button>
+              </>
+            )}
           </div>
         </section>
       </div>
 
-      {/* ——— KPIs ——— */}
+      {/* ——— KPIs (derived only) ——— */}
       <div className="kpi-grid">
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#eefbcc", color: "#5d7d08" }}><Target size={18} /></span>
-            <span className="k-delta up">▲ 0.08</span>
+            <span className="k-ico" style={{ background: "#eefbcc", color: "#5d7d08" }}><Users size={18} /></span>
+            <span className="k-delta neutral">{overview.activePlayers} active</span>
           </div>
-          <div className="k-label">Dinkr rating</div>
-          <div className="k-value">{stats.rating.toFixed(2)}</div>
-          <span className="spark"><Sparkline points={[3.9, 4.0, 3.98, 4.1, 4.05, 4.18, 4.25]} /></span>
+          <div className="k-label">Registered players</div>
+          <div className="k-value">{overview.registeredPlayers}</div>
+          <div className="k-note">
+            {overview.registeredPlayers === 0
+              ? "No players stored yet"
+              : `${overview.inactivePlayers} inactive · ${overview.venues} venue${overview.venues === 1 ? "" : "s"}`}
+          </div>
         </div>
         <div className="card kpi">
           <div className="k-head">
             <span className="k-ico" style={{ background: "#fff1ec", color: "#e64f2e" }}><Trophy size={18} /></span>
-            <span className="k-delta up">▲ 2.1%</span>
+            <span className="k-delta neutral">{overview.eligibleCompletedMatches} rating-eligible</span>
           </div>
-          <div className="k-label">Win rate</div>
-          <div className="k-value">{Math.round(stats.winRate * 100)}%</div>
-          <span className="spark"><Sparkline points={[58, 62, 60, 65, 63, 66, 68]} color="#ff6b4a" /></span>
+          <div className="k-label">Completed matches</div>
+          <div className="k-value">{overview.completedMatches}</div>
+          <div className="k-note">
+            {overview.completedMatches === 0
+              ? "No results recorded yet"
+              : `${overview.scheduledMatches} scheduled · ${overview.inProgressMatches} in progress`}
+          </div>
         </div>
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#e8f3ff", color: "#2b7de0" }}><Activity size={18} /></span>
-            <span className="k-delta up">▲ 4 this mo</span>
+            <span className="k-ico" style={{ background: "#e8f3ff", color: "#2b7de0" }}><CalendarDays size={18} /></span>
+            <span className="k-delta neutral">{overview.eventsTotal} total</span>
           </div>
-          <div className="k-label">Sessions played</div>
-          <div className="k-value">{stats.sessions}</div>
-          <span className="spark"><Sparkline points={[96, 104, 110, 108, 118, 124, 128]} color="#4aa8ff" /></span>
+          <div className="k-label">Upcoming events</div>
+          <div className="k-value">{overview.upcomingEvents}</div>
+          <div className="k-note">
+            {overview.eventsTotal === 0 ? "No events stored yet" : `${overview.upcomingEvents} planned or active from today`}
+          </div>
         </div>
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#241b00", color: "#ffb020" }}><Flame size={18} /></span>
-            <span className="k-delta up">Personal best 6</span>
+            <span className="k-ico" style={{ background: "#241b00", color: "#ffb020" }}><Activity size={18} /></span>
+            <span className="k-delta neutral">{overview.liveMatchSnapshots} live snapshot{overview.liveMatchSnapshots === 1 ? "" : "s"}</span>
           </div>
-          <div className="k-label">Current streak</div>
-          <div className="k-value">{stats.streak} <span style={{ fontSize: 16, color: "var(--faint)", fontWeight: 600 }}>wins</span></div>
-          <span style={{ display: "flex", gap: 4, marginTop: 2 }}>
-            {YOU.form.map((f, i) => <span key={i} className={`form-pill ${f === "W" ? "w" : "l"}`}>{f}</span>)}
-          </span>
+          <div className="k-label">Active matches</div>
+          <div className="k-value">{overview.inProgressMatches}</div>
+          <div className="k-note">
+            {overview.inProgressMatches === 0 ? "No courts in play" : `${overview.plannedSessions} planned session${overview.plannedSessions === 1 ? "" : "s"}`}
+          </div>
         </div>
       </div>
 
-      {/* ——— Quick actions ——— */}
+      {/* ——— Module navigation ——— */}
       <div className="section-title">
-        <h2><span className="sec-ico"><Zap size={16} /></span> Jump back in</h2>
+        <h2><span className="sec-ico"><Zap size={16} /></span> Club modules</h2>
       </div>
-      <div className="quick-grid">
-        <button className="quick-tile" onClick={onNewSession}>
-          <span className="q-ico" style={{ background: "var(--lime)", color: "var(--ink)" }}><Play size={19} /></span>
-          <span><b>Start a session</b><p>Score a live game with tap-to-rally scoring and court view.</p></span>
-        </button>
-        <button className="quick-tile" onClick={() => onWatchLive(LIVE_PRESETS[0])}>
-          <span className="q-ico" style={{ background: "#ffe4da", color: "#e64f2e" }}><Radio size={19} /></span>
-          <span><b>Watch live</b><p>Maya &amp; Sofia are mid-battle on the show court right now.</p></span>
-        </button>
-        <button className="quick-tile" onClick={goEvents}>
-          <span className="q-ico" style={{ background: "#e8f3ff", color: "#2b7de0" }}><CalendarDays size={19} /></span>
-          <span><b>Find events</b><p>Socials, ladders and tournaments near you this week.</p></span>
-        </button>
-        <button className="quick-tile" onClick={goLeaderboard}>
-          <span className="q-ico" style={{ background: "#241b00", color: "#ffb020" }}><Swords size={19} /></span>
-          <span><b>Challenge a rival</b><p>Climb the Riverside ladder — you're 3 spots from Priya.</p></span>
-        </button>
-      </div>
-
-      {/* ——— Live now ——— */}
-      <div className="section-title">
-        <h2><span className="sec-ico"><Radio size={16} /></span> Live now</h2>
-        <button className="linkish" onClick={() => onWatchLive(LIVE_PRESETS[0])}>Watch show court <ChevronRight size={15} /></button>
-      </div>
-      <div className="live-strip">
-        {LIVE_PRESETS.map((g) => (
-          <button key={g.id} className="card live-card" onClick={() => onWatchLive(g)} aria-label={`Watch ${g.title}`}>
-            <div className="spread">
-              <span className="chip coral"><span className="live-dot" /> LIVE · {g.title}</span>
-              <span className="chip"><Eye size={12} /> {g.watchers} watching</span>
-            </div>
-            <div className="live-vs">
-              <div className="team-mini">
-                <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <Avatar name={g.config.playersA[0]} size="sm" />
-                  <b>{g.config.teamAName}</b>
-                </span>
-                <span>{g.config.playersA.join(" · ")}</span>
-              </div>
-              <div className="live-score">
-                {g.startScore.a}<span style={{ color: "var(--faint)", margin: "0 4px" }}>–</span>{g.startScore.b}
-              </div>
-              <div className="team-mini" style={{ alignItems: "flex-end", textAlign: "right" }}>
-                <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <b>{g.config.teamBName}</b>
-                  <Avatar name={g.config.playersB[0]} size="sm" />
-                </span>
-                <span>{g.config.playersB.join(" · ")}</span>
-              </div>
-            </div>
-            <div className="spread" style={{ marginTop: 14 }}>
-              <span className="muted" style={{ fontSize: 12.5, fontWeight: 600, display: "inline-flex", gap: 5, alignItems: "center" }}>
-                <MapPin size={13} /> {g.court} · {g.elapsedLabel}
-              </span>
-              <span className="btn btn-ink sm" style={{ pointerEvents: "none" }}><Play size={13} /> Watch</span>
-            </div>
+      <div className="quick-grid quick-grid-modules">
+        {modules.map((module) => (
+          <button key={module.id} className="quick-tile" onClick={() => navigate(module.id)}>
+            <span className="q-ico" style={{ background: module.background, color: module.color }}>{module.icon}</span>
+            <span style={{ minWidth: 0 }}>
+              <b>{module.title}</b>
+              <p>{module.text}</p>
+            </span>
           </button>
         ))}
       </div>
 
-      {/* ——— Activity + recent / leaderboard ——— */}
+      {/* ——— Operational overview ——— */}
       <div className="dash-grid">
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <section className="card chart-wrap" aria-label="Weekly activity">
-            <div className="spread">
-              <div>
-                <div className="eyebrow">Weekly activity</div>
-                <h3 className="display" style={{ fontSize: 20, letterSpacing: "-.02em", marginTop: 4 }}>
-                  {Math.floor(totalMinutes / 60)}h {totalMinutes % 60}m on court
-                </h3>
+        <div className="dash-col">
+          <section className="card" aria-label="Recent completed matches">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Match results</div>
+                <h3 className="display card-title">Recent completed matches</h3>
               </div>
-              <span className="chip lime"><Sparkles size={12} /> Best day · {bestDay.day} ({bestDay.minutes}m)</span>
+              <span className="chip">{overview.completedMatches} total</span>
             </div>
-            <div className="week-bars">
-              {WEEK_ACTIVITY.map((d, i) => (
-                <div
-                  key={d.day}
-                  className={`wb ${i === todayIdx ? "today" : ""} ${selDay === i ? "sel" : ""}`}
-                  onMouseEnter={() => setSelDay(i)} onMouseLeave={() => setSelDay(null)}
-                  onClick={() => setSelDay(i)}
-                  role="img" aria-label={`${d.day}: ${d.minutes} minutes`}
-                >
-                  <div className="bar" style={{ height: `${Math.max(6, (d.minutes / 150) * 100)}%` }}>
-                    <span className="bar-tip">{d.minutes} min</span>
+            {overview.recentMatches.length === 0 ? (
+              <EmptyBlock
+                icon={<Swords size={18} />}
+                title="No completed matches yet"
+                text="Completed match results will appear here once match scoring is connected to the club database. Scheduled and in-progress matches never count as played."
+              />
+            ) : (
+              overview.recentMatches.map((match) => (
+                <div className="match-row" key={match.id}>
+                  <span className={`result-badge ${match.winner === "A" ? "w" : "l"}`} aria-label={`Side ${match.winner ?? "A"} won`}>
+                    {match.winner ?? "–"}
+                  </span>
+                  <Avatar name={sideName(match, "A")} size="md" />
+                  <div className="match-main">
+                    <div className="match-title">{sideName(match, "A")} vs {sideName(match, "B")}</div>
+                    <div className="muted match-sub">
+                      {match.format === "doubles" ? "Doubles" : "Singles"} · {match.games.length} game{match.games.length === 1 ? "" : "s"}
+                      {match.ratingEligibility.eligible ? " · Rating-eligible" : " · Not rating-eligible"}
+                    </div>
                   </div>
-                  <span className="day">{d.day}</span>
+                  <div className="match-score">
+                    {gamesSummary(match)}
+                    <small>{formatTimestamp(match.completedAt)}</small>
+                  </div>
                 </div>
-              ))}
-            </div>
-            <p className="muted" style={{ fontSize: 12.5, marginTop: 10 }}>
-              {selDay !== null
-                ? `${WEEK_ACTIVITY[selDay].day} — ${WEEK_ACTIVITY[selDay].minutes} minutes. ${WEEK_ACTIVITY[selDay].minutes >= 90 ? "Big session energy." : WEEK_ACTIVITY[selDay].minutes >= 45 ? "Solid run." : "Light day — tonight fixes that."}`
-                : "Hover a day to see your court time. Saturday was your longest session."}
-            </p>
+              ))
+            )}
           </section>
 
-          <section className="card" aria-label="Recent matches" style={{ overflow: "hidden" }}>
-            <div className="spread" style={{ padding: "18px 22px 8px" }}>
-              <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em" }}>Recent matches</h3>
-              <span className="chip">{history.filter((h) => h.winner === "A").length}W – {history.filter((h) => h.winner === "B").length}L shown</span>
-            </div>
-            {history.slice(0, 5).map((m) => (
-              <div className="match-row" key={m.id}>
-                <span className={`result-badge ${m.winner === "A" ? "w" : "l"}`}>{m.winner === "A" ? "W" : "L"}</span>
-                <Avatar name={m.opponentShort.split("/")[0].trim()} size="md" color={m.color} />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.opponent}</div>
-                  <div className="muted" style={{ fontSize: 12.5 }}>{m.meta} · {m.gamesLabel}</div>
-                </div>
-                <div className="match-score">
-                  {m.detail}
-                  <small>{m.dateLabel}</small>
-                </div>
+          <section className="card card-pad" aria-label="Rating overview">
+            <div className="spread" style={{ alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Rating overview</div>
+                <h3 className="display card-title">Classification distribution</h3>
               </div>
-            ))}
+              <span className="chip">Official formula pending approval</span>
+            </div>
+            {overview.registeredPlayers === 0 ? (
+              <EmptyBlock
+                icon={<Volleyball size={18} />}
+                title="No player ratings yet"
+                text="When players exist, classification is derived from rating-eligible completed matches: Provisional 0–8, Developing 9–19, Established 20+. No rating formula is active in this build."
+              />
+            ) : (
+              <>
+                <div className="rating-overview-row">
+                  <div className="stat-box">
+                    <b>{rating.average === null ? "—" : rating.average.toFixed(2)}</b>
+                    <span>Average rating</span>
+                  </div>
+                  <div className="stat-box">
+                    <b>{rating.minimum === null ? "—" : rating.minimum.toFixed(2)}</b>
+                    <span>Lowest stored</span>
+                  </div>
+                  <div className="stat-box">
+                    <b>{rating.maximum === null ? "—" : rating.maximum.toFixed(2)}</b>
+                    <span>Highest stored</span>
+                  </div>
+                </div>
+                <div className="classification-row">
+                  <span className="chip">Provisional · {rating.classifications.Provisional}</span>
+                  <span className="chip">Developing · {rating.classifications.Developing}</span>
+                  <span className="chip">Established · {rating.classifications.Established}</span>
+                </div>
+              </>
+            )}
+          </section>
+
+          <section className="card" aria-label="Recent activity">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Audit trail</div>
+                <h3 className="display card-title">Recent activity</h3>
+              </div>
+              <span className="chip">{db.activityLog.length} entr{db.activityLog.length === 1 ? "y" : "ies"}</span>
+            </div>
+            {overview.recentActivity.length === 0 ? (
+              <EmptyBlock
+                icon={<Activity size={18} />}
+                title="No activity yet"
+                text="Activity entries are recorded as the host makes changes in Dinkr. This database starts with no fake history."
+              />
+            ) : (
+              overview.recentActivity.map((entry) => (
+                <div className="activity-row" key={entry.id}>
+                  <span className="activity-dot" aria-hidden />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="activity-summary">{entry.summary || entry.action}</div>
+                    <div className="muted match-sub">{entry.action} · {entry.entityType}{entry.entityId ? ` · ${entry.entityId}` : ""}</div>
+                  </div>
+                  <time className="activity-time">{formatTimestamp(entry.timestamp)}</time>
+                </div>
+              ))
+            )}
           </section>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <section className="card" aria-label="Leaderboard preview" style={{ overflow: "hidden" }}>
-            <div className="spread" style={{ padding: "18px 22px 10px" }}>
-              <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em" }}>Riverside ladder</h3>
-              <button className="linkish" onClick={goLeaderboard}>Full ranking <ChevronRight size={15} /></button>
-            </div>
-            {PLAYERS.slice(0, 5).map((p, i) => (
-              <div className="lb-row" key={p.id} style={p.you ? { background: "#f6ffdf" } : undefined}>
-                <span className={`lb-rank ${i < 3 ? "top" : ""}`}>{i + 1}</span>
-                <Avatar name={p.name} size="md" color={p.color} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14, display: "flex", gap: 6, alignItems: "center" }}>
-                    {p.name} {p.you && <span className="chip lime" style={{ padding: "2px 8px", fontSize: 10 }}>YOU</span>}
-                  </div>
-                  <div className="muted" style={{ fontSize: 12 }}>{p.wins}W · {p.losses}L · {Math.round((p.wins / (p.wins + p.losses)) * 100)}%</div>
-                </div>
-                <Trend value={p.trend} />
-                <span className="mono" style={{ fontWeight: 800, fontSize: 15, width: 38, textAlign: "right" }}>{p.rating.toFixed(2)}</span>
+        <div className="dash-col">
+          <section className="card" aria-label="Planned and active Open Play sessions">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Sessions</div>
+                <h3 className="display card-title">Planned &amp; active Open Play</h3>
               </div>
-            ))}
-            <div className="lb-row" style={{ background: "var(--paper)", borderTop: "1px solid var(--line)" }}>
-              <span className="lb-rank top">7</span>
-              <Avatar name={YOU.name} size="md" color={YOU.color} />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 700, fontSize: 14 }}>Alex Rivera <span className="muted" style={{ fontWeight: 600 }}>(you)</span></div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  {stats.rating >= 4.31 ? "Level with Priya — one win breaks the tie" : `${Math.max(0, Math.round((4.31 - stats.rating) * 100))} points behind Priya Nair`}
-                </div>
-              </div>
-              <RatingRing rating={stats.rating} />
+              <button className="linkish" onClick={() => navigate("open-play")}>
+                Module <ChevronRight size={15} />
+              </button>
             </div>
+            {overview.sessions.length === 0 ? (
+              <EmptyBlock
+                icon={<Play size={18} />}
+                title="No Open Play sessions yet"
+                text="Planned and active sessions will appear here. Session setup and court operations arrive with a later phase."
+              />
+            ) : (
+              overview.sessions.slice(0, 4).map((session) => {
+                const date = eventDateParts(session.date);
+                return (
+                  <button key={session.id} className="row list-row" onClick={() => navigate("open-play")}>
+                    <span className="event-date compact"><b>{date.day}</b><span>{date.month}</span></span>
+                    <span className="list-main">
+                      <b>{session.name}</b>
+                      <span className="muted">{session.startTime}{session.endTime ? `–${session.endTime}` : ""} · {sessionVenue(session)}</span>
+                    </span>
+                    <span className="chip">{session.status === "active" ? "Active" : "Planned"}</span>
+                  </button>
+                );
+              })
+            )}
           </section>
 
-          <section className="card card-pad" aria-label="Coming up">
-            <div className="spread">
-              <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em" }}>Coming up</h3>
-              <button className="linkish" onClick={goEvents}>All events <ChevronRight size={15} /></button>
+          <section className="card" aria-label="Upcoming events">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Events</div>
+                <h3 className="display card-title">Upcoming events</h3>
+              </div>
+              <button className="linkish" onClick={() => navigate("events")}>
+                Module <ChevronRight size={15} />
+              </button>
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 14 }}>
-              {EVENTS.slice(0, 3).map((e) => (
-                <button key={e.id} className="row" style={{ textAlign: "left", width: "100%" }} onClick={goEvents}>
-                  <span className="event-date" style={{ width: 48, height: 52, borderRadius: 13 }}>
-                    <b style={{ fontSize: 19 }}>{e.date}</b><span>{e.month}</span>
-                  </span>
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <span style={{ fontWeight: 700, fontSize: 14, display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{e.title}</span>
-                    <span className="muted" style={{ fontSize: 12.5, display: "block" }}>{e.time} · {e.court}</span>
-                  </span>
-                  <ChevronRight size={16} color="var(--faint)" />
-                </button>
-              ))}
+            {overview.upcomingEventList.length === 0 ? (
+              <EmptyBlock
+                icon={<CalendarDays size={18} />}
+                title="No upcoming events yet"
+                text="Events you add will appear here. No sample events are loaded, and capacity or waitlist rules are not enforced yet."
+              />
+            ) : (
+              overview.upcomingEventList.slice(0, 4).map((event) => {
+                const date = eventDateParts(event.date);
+                return (
+                  <button key={event.id} className="row list-row" onClick={() => navigate("events")}>
+                    <span className="event-date compact"><b>{date.day}</b><span>{date.month}</span></span>
+                    <span className="list-main">
+                      <b>{event.name}</b>
+                      <span className="muted">{event.startTime} · {eventVenue(event)}</span>
+                    </span>
+                    <span className="chip">{event.status === "active" ? "Active" : "Planned"}</span>
+                  </button>
+                );
+              })
+            )}
+          </section>
+
+          <section className="card card-pad" aria-label="Tournament progress">
+            <div className="spread" style={{ alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Tournaments</div>
+                <h3 className="display card-title">Tournament progress</h3>
+              </div>
+              <button className="linkish" onClick={() => navigate("tournaments")}>
+                Module <ChevronRight size={15} />
+              </button>
             </div>
+            {overview.tournamentsTotal === 0 ? (
+              <EmptyBlock
+                icon={<Trophy size={18} />}
+                title="No tournaments yet"
+                text="Tournament records, brackets and snapshots will appear here when tournament operations are implemented."
+              />
+            ) : (
+              <div className="tournament-summary">
+                <div className="stat-box"><b>{overview.tournamentsTotal}</b><span>Total</span></div>
+                <div className="stat-box"><b>{overview.tournamentsInProgress}</b><span>In progress</span></div>
+                <div className="stat-box"><b>{overview.tournamentsDraft}</b><span>Draft</span></div>
+                <div className="stat-box"><b>{db.tournamentSnapshots.length}</b><span>Snapshots</span></div>
+              </div>
+            )}
+          </section>
+
+          <section className="card card-pad" aria-label="Venues and courts">
+            <div className="eyebrow">Facilities</div>
+            <h3 className="display card-title">Venues &amp; courts</h3>
+            {overview.venues === 0 && overview.courts === 0 ? (
+              <EmptyBlock
+                icon={<MapPin size={18} />}
+                title="No venues or courts yet"
+                text="Venues and courts you add in Settings will be available for sessions, events and tournaments."
+              />
+            ) : (
+              <p className="muted" style={{ fontSize: 13, marginTop: 10, lineHeight: 1.5 }}>
+                {overview.venues} venue{overview.venues === 1 ? "" : "s"} and {overview.courts} court{overview.courts === 1 ? "" : "s"} stored on this device.
+              </p>
+            )}
           </section>
         </div>
       </div>
     </div>
-  );
-}
-
-function TrendingUpSmall() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c6f135" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" /><polyline points="16 7 22 7 22 13" />
-    </svg>
   );
 }

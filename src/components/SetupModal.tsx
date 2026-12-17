@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Play, User, Users, X } from "lucide-react";
+import { Play, User, Users } from "lucide-react";
 import { COURTS, type MatchConfig, type TeamId } from "../data";
+import Dialog from "./Dialog";
 import { Avatar } from "./ui";
 
 export default function SetupModal({
@@ -61,16 +62,7 @@ export default function SetupModal({
   );
 
   return (
-    <div className="scrim" role="dialog" aria-modal="true" aria-label="Start a new session" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="spread">
-          <div>
-            <div className="eyebrow">New live session</div>
-            <h2 style={{ marginTop: 5 }}>Set up your match</h2>
-          </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={17} /></button>
-        </div>
-
+    <Dialog open onClose={onClose} eyebrow="New live session" title="Set up your match">
         <div className="field">
           <label>Format</label>
           <div className="seg" role="tablist" aria-label="Match format">
@@ -137,7 +129,6 @@ export default function SetupModal({
         <p className="muted" style={{ fontSize: 12.5, textAlign: "center", marginTop: 12 }}>
           Tap-to-score with serve tracking, faults, side-outs and a full referee feed. Keyboard: 1 / 2 to score.
         </p>
-      </div>
-    </div>
+    </Dialog>
   );
 }

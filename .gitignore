@@ -26,3 +26,8 @@ dist-ssr
 # Dinkr backup exports contain personal data - never commit them
 dinkr-backup*.json
 dinkr-manual-backup*.json
+
+# Test output
+test-results
+playwright-report
+blob-report

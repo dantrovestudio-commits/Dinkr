@@ -27,10 +27,10 @@ export default function ResumeMatchBanner({
       <div className="resume-banner warn" role="alert">
         <span className="rb-ico"><TriangleAlert size={18} /></span>
         <div className="rb-text">
-          <b>Saved match couldn't be read</b>
-          <span>Some unfinished-match data exists on this phone but is damaged. You can discard it to start fresh.</span>
+          <b>Saved legacy match couldn't be read</b>
+          <span>Damaged unfinished-match data exists on this device. You can discard it safely — a rescue copy is kept first, and the club database is not touched.</span>
         </div>
-        <button className="btn btn-ghost sm" onClick={onDiscard}><X size={14} /> Discard</button>
+        <button type="button" className="btn btn-ghost sm" onClick={onDiscard}><X size={14} /> Discard</button>
       </div>
     );
   }
@@ -41,16 +41,17 @@ export default function ResumeMatchBanner({
     <div className="resume-banner" role="status">
       <span className="rb-ico"><Play size={18} /></span>
       <div className="rb-text">
-        <b>You have an unfinished match</b>
+        <b>Legacy unfinished match saved</b>
         <span>
           {config.teamAName} {core.a}–{core.b} {config.teamBName}
           {" · "}Games {core.gamesWonA}–{core.gamesWonB}
           {" · "}{fmtTime(elapsed)} played
           {" · "}{config.court}
         </span>
+        <span>Transitional resume only · finishing it never writes to the club database.</span>
       </div>
-      <button className="btn btn-primary sm" onClick={onResume}><Play size={14} /> Resume</button>
-      <button className="btn btn-ghost sm" onClick={onDiscard}><X size={14} /> Discard</button>
+      <button type="button" className="btn btn-primary sm" onClick={onResume}><Play size={14} /> Resume</button>
+      <button type="button" className="btn btn-ghost sm" onClick={onDiscard}><X size={14} /> Discard</button>
     </div>
   );
 }

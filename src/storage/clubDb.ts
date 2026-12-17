@@ -1,0 +1,566 @@
+import { createEmptyClubDatabase } from "../domain/defaults";
+import { CLUB_SCHEMA_VERSION, type ClubDatabase } from "../domain/types";
+import { validateClubDatabase, type ValidationIssue } from "../domain/validation";
+
+/**
+ * Persistence boundary for the v2 club database (PRD §14).
+ *
+ * One versioned document (`dinkr.club.v2`) holds every canonical club record.
+ * Restore replaces that single document; it is not a multi-key transaction.
+ * Legacy v1 keys (`dinkr.history.v1`, `dinkr.rsvps.v1`, `dinkr.stats.v1`,
+ * `dinkr.live.v1`) are never read or written by this module.
+ */
+
+export const CLUB_DB_KEY = "dinkr.club.v2";
+export const RESTORE_SAFETY_KEY = "dinkr.club.safety.v2";
+export const CLUB_RESCUE_KEY = "dinkr.unreadable.dinkr.club.v2";
+export const LEGACY_FORMAT_ERROR =
+  "Legacy format-1 backups are not imported into the new club database. Nothing was changed.";
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function resolveStorage(storage?: StorageLike): StorageLike | null {
+  if (storage) return storage;
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "Storage operation failed.";
+}
+
+function describeIssues(issues: ValidationIssue[]): string {
+  return issues
+    .slice(0, 3)
+    .map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message))
+    .join(" ");
+}
+
+function safeGet(storage: StorageLike, key: string): { ok: true; raw: string | null } | { ok: false; error: string } {
+  try {
+    return { ok: true, raw: storage.getItem(key) };
+  } catch (error) {
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+function restoreRaw(storage: StorageLike, key: string, previousRaw: string | null): boolean {
+  try {
+    if (previousRaw === null) {
+      storage.removeItem(key);
+      return storage.getItem(key) === null;
+    }
+    storage.setItem(key, previousRaw);
+    return storage.getItem(key) === previousRaw;
+  } catch {
+    return false;
+  }
+}
+
+/** Writes, reads back, and verifies the stored copy. Rolls back on failure. */
+function replaceDocumentVerified(
+  storage: StorageLike,
+  key: string,
+  nextRaw: string,
+  previousRaw: string | null,
+  verify?: (raw: string) => boolean,
+): { ok: true } | { ok: false; error: string; rolledBack: boolean } {
+  let writeError: string | null = null;
+  try {
+    storage.setItem(key, nextRaw);
+  } catch (error) {
+    writeError = errorText(error);
+  }
+
+  if (writeError === null) {
+    const readBack = safeGet(storage, key);
+    if (readBack.ok && readBack.raw === nextRaw && (!verify || verify(nextRaw))) {
+      return { ok: true };
+    }
+    writeError = "The saved data could not be verified after writing.";
+  }
+
+  const rolledBack = restoreRaw(storage, key, previousRaw);
+  return { ok: false, error: writeError, rolledBack };
+}
+
+// ————— Rescue copies (corrupted data is preserved before any recovery) —————
+
+export interface RescueCopyResult {
+  saved: boolean;
+  key: string | null;
+  error?: string;
+}
+
+/**
+ * Preserves the exact raw corrupted value under a rescue key. Never overwrites
+ * the primary key and never overwrites a different existing rescue copy.
+ */
+export function preserveRescueCopy(raw: string, storageArg?: StorageLike): RescueCopyResult {
+  const storage = resolveStorage(storageArg);
+  if (!storage) return { saved: false, key: null, error: "Local storage isn't available in this browser." };
+
+  const base = safeGet(storage, CLUB_RESCUE_KEY);
+  if (!base.ok) return { saved: false, key: null, error: base.error };
+  if (base.raw === raw) return { saved: true, key: CLUB_RESCUE_KEY };
+
+  let key: string;
+  if (base.raw === null) {
+    key = CLUB_RESCUE_KEY;
+  } else {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    let suffix = 0;
+    for (;;) {
+      key = `${CLUB_RESCUE_KEY}.${stamp}${suffix === 0 ? "" : `-${suffix}`}`;
+      suffix += 1;
+      const existing = safeGet(storage, key);
+      if (!existing.ok || existing.raw === null) break;
+    }
+  }
+
+  try {
+    storage.setItem(key, raw);
+    if (storage.getItem(key) !== raw) {
+      return { saved: false, key: null, error: "The rescue copy could not be verified." };
+    }
+    return { saved: true, key };
+  } catch (error) {
+    return { saved: false, key: null, error: errorText(error) };
+  }
+}
+
+// ————— Loading the club database —————
+
+export type ClubLoadResult =
+  | {
+      status: "ok";
+      db: ClubDatabase;
+      source: "stored" | "new";
+      persisted: boolean;
+      warning?: string;
+    }
+  | {
+      status: "corrupt";
+      raw: string;
+      issues: string[];
+      rescueKey: string | null;
+      rescueSaved: boolean;
+      rescueError?: string;
+    }
+  | {
+      status: "unsupported";
+      schemaVersion: number;
+      raw: string;
+    }
+  | {
+      status: "unavailable";
+      error: string;
+    };
+
+function corruptState(storage: StorageLike, raw: string, issues: string[]): ClubLoadResult {
+  const rescue = preserveRescueCopy(raw, storage);
+  return {
+    status: "corrupt",
+    raw,
+    issues,
+    rescueKey: rescue.key,
+    rescueSaved: rescue.saved,
+    rescueError: rescue.error,
+  };
+}
+
+function isValidatedDocument(parsed: unknown): ValidationIssue[] {
+  return validateClubDatabase(parsed);
+}
+
+/**
+ * Loads the single versioned club document.
+ * - Missing document: creates and persists a fresh, completely empty database.
+ * - Invalid document: leaves it untouched and preserves a rescue copy; the
+ *   caller must show a recovery screen rather than silently using empty data.
+ * - Newer schema: refuses to touch it.
+ */
+export function loadClubState(storageArg?: StorageLike, now: string = new Date().toISOString()): ClubLoadResult {
+  const storage = resolveStorage(storageArg);
+  if (!storage) return { status: "unavailable", error: "Local storage isn't available in this browser." };
+
+  const current = safeGet(storage, CLUB_DB_KEY);
+  if (!current.ok) return { status: "unavailable", error: current.error };
+
+  if (current.raw === null) {
+    const db = createEmptyClubDatabase(now);
+    const saved = writeClubDatabase(db, storage);
+    if (saved.ok) return { status: "ok", db, source: "new", persisted: true };
+    return {
+      status: "ok",
+      db,
+      source: "new",
+      persisted: false,
+      warning: `The new empty club database could not be saved yet. ${saved.error}`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(current.raw);
+  } catch {
+    return corruptState(storage, current.raw, ["The stored club database is not valid JSON."]);
+  }
+
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    const version = (parsed as Record<string, unknown>).schemaVersion;
+    if (typeof version === "number" && Number.isInteger(version) && version > CLUB_SCHEMA_VERSION) {
+      return { status: "unsupported", schemaVersion: version, raw: current.raw };
+    }
+  }
+
+  const issues = isValidatedDocument(parsed);
+  if (issues.length > 0) {
+    return corruptState(
+      storage,
+      current.raw,
+      issues.map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message)),
+    );
+  }
+
+  return { status: "ok", db: parsed as ClubDatabase, source: "stored", persisted: true };
+}
+
+/** Validates and saves the whole club database with read-back verification. */
+export function saveClubDatabase(
+  db: ClubDatabase,
+  storageArg?: StorageLike,
+): { ok: true } | { ok: false; error: string } {
+  const storage = resolveStorage(storageArg);
+  if (!storage) return { ok: false, error: "Local storage isn't available in this browser." };
+  return writeClubDatabase(db, storage);
+}
+
+function writeClubDatabase(
+  db: ClubDatabase,
+  storage: StorageLike,
+): { ok: true } | { ok: false; error: string } {
+  const issues = validateClubDatabase(db);
+  if (issues.length > 0) {
+    return { ok: false, error: `The club database is invalid and was not saved. ${describeIssues(issues)}` };
+  }
+  const nextRaw = JSON.stringify(db);
+  const before = safeGet(storage, CLUB_DB_KEY);
+  if (!before.ok) return { ok: false, error: before.error };
+
+  const result = replaceDocumentVerified(storage, CLUB_DB_KEY, nextRaw, before.raw, (raw) => {
+    try {
+      return validateClubDatabase(JSON.parse(raw)).length === 0;
+    } catch {
+      return false;
+    }
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      error: result.rolledBack
+        ? `The club database could not be saved. ${result.error} The previous data was kept.`
+        : `The club database could not be saved. ${result.error} The previous state could not be restored automatically.`,
+    };
+  }
+  return { ok: true };
+}
+
+export interface RecoveryResult {
+  ok: boolean;
+  db?: ClubDatabase;
+  rescueKey?: string | null;
+  error?: string;
+}
+
+/**
+ * Destructive recovery path: requires the raw corrupted value to be preserved
+ * in a rescue copy AND unchanged in the primary key before replacing it with a
+ * fresh empty database. Verifies the write and rolls back on failure.
+ */
+export function recoverToEmptyClubDatabase(
+  expectedRaw: string,
+  storageArg?: StorageLike,
+  now: string = new Date().toISOString(),
+): RecoveryResult {
+  const storage = resolveStorage(storageArg);
+  if (!storage) return { ok: false, error: "Local storage isn't available in this browser." };
+
+  const current = safeGet(storage, CLUB_DB_KEY);
+  if (!current.ok) return { ok: false, error: current.error };
+  if (current.raw !== expectedRaw) {
+    return { ok: false, error: "The stored data changed on this device. Reload and review it before recovering." };
+  }
+
+  const rescue = preserveRescueCopy(expectedRaw, storage);
+  if (!rescue.saved) {
+    return {
+      ok: false,
+      error: `Couldn't preserve a rescue copy of the corrupted data, so it was left untouched. ${rescue.error ?? ""}`.trim(),
+    };
+  }
+
+  const empty = createEmptyClubDatabase(now);
+  const saved = writeClubDatabase(empty, storage);
+  if (!saved.ok) return { ok: false, error: saved.error, rescueKey: rescue.key };
+  return { ok: true, db: empty, rescueKey: rescue.key };
+}
+
+// ————— Format-2 club backup / restore —————
+
+export interface ClubBackupV2 {
+  app: "Dinkr";
+  kind: "dinkr-backup";
+  format: 2;
+  schemaVersion: typeof CLUB_SCHEMA_VERSION;
+  exportedAt: string;
+  payload: ClubDatabase;
+}
+
+export type ClubBackupCheck =
+  | { ok: true; backup: ClubBackupV2 }
+  | { ok: false; error: string; legacyFormat?: boolean };
+
+function validateBackupObject(parsed: unknown): ClubBackupCheck {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: "That isn't a Dinkr backup file. Nothing was changed." };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj.app !== "Dinkr" || obj.kind !== "dinkr-backup") {
+    return { ok: false, error: "That isn't a Dinkr backup file. Nothing was changed." };
+  }
+  if (obj.format === 1) {
+    return { ok: false, error: LEGACY_FORMAT_ERROR, legacyFormat: true };
+  }
+  if (obj.format !== 2) {
+    return {
+      ok: false,
+      error: `Backup format version ${String(obj.format)} isn't supported by this version of Dinkr. Nothing was changed.`,
+    };
+  }
+  if (obj.schemaVersion !== CLUB_SCHEMA_VERSION) {
+    const version = typeof obj.schemaVersion === "number" ? obj.schemaVersion : String(obj.schemaVersion);
+    return {
+      ok: false,
+      error: `This backup uses database schema version ${version}; this app reads schema version ${CLUB_SCHEMA_VERSION}. Nothing was changed.`,
+    };
+  }
+  if (typeof obj.exportedAt !== "string" || Number.isNaN(Date.parse(obj.exportedAt))) {
+    return { ok: false, error: "The backup envelope is missing a valid export timestamp. Nothing was changed." };
+  }
+  if (typeof obj.payload !== "object" || obj.payload === null || Array.isArray(obj.payload)) {
+    return { ok: false, error: "The backup file is missing its club database payload. Nothing was changed." };
+  }
+  const issues = validateClubDatabase(obj.payload);
+  if (issues.length > 0) {
+    return {
+      ok: false,
+      error: `The club database inside this backup is damaged, so nothing was changed. ${describeIssues(issues)}`,
+    };
+  }
+  return { ok: true, backup: obj as unknown as ClubBackupV2 };
+}
+
+/** Read-only validation of a backup file's text. Never writes to storage. */
+export function validateClubBackup(text: string): ClubBackupCheck {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "That file isn't readable as a Dinkr backup (not valid JSON). Nothing was changed." };
+  }
+  return validateBackupObject(parsed);
+}
+
+export function createClubBackup(db: ClubDatabase, exportedAt: string = new Date().toISOString()): ClubBackupV2 {
+  const issues = validateClubDatabase(db);
+  if (issues.length > 0) {
+    throw new Error(`Cannot create a backup from an invalid club database. ${describeIssues(issues)}`);
+  }
+  // A JSON clone guarantees the exported payload cannot be mutated through
+  // later state updates and that every record is serializable.
+  const payload = JSON.parse(JSON.stringify(db)) as ClubDatabase;
+  return {
+    app: "Dinkr",
+    kind: "dinkr-backup",
+    format: 2,
+    schemaVersion: CLUB_SCHEMA_VERSION,
+    exportedAt,
+    payload,
+  };
+}
+
+export interface ClubBackupSummary {
+  exportedAt: string;
+  exportedAtLabel: string;
+  counts: {
+    players: number;
+    venues: number;
+    courts: number;
+    openPlaySessions: number;
+    matches: number;
+    liveMatchSnapshots: number;
+    ratingApplications: number;
+    events: number;
+    tournaments: number;
+    tournamentSnapshots: number;
+    activityLog: number;
+  };
+  parts: string[];
+  isEmpty: boolean;
+}
+
+export function summarizeClubBackup(backup: ClubBackupV2): ClubBackupSummary {
+  const payload = backup.payload;
+  const counts = {
+    players: payload.players.length,
+    venues: payload.venues.length,
+    courts: payload.courts.length,
+    openPlaySessions: payload.openPlaySessions.length,
+    matches: payload.matches.length,
+    liveMatchSnapshots: payload.liveMatchSnapshots.length,
+    ratingApplications: payload.ratingApplications.length,
+    events: payload.events.length,
+    tournaments: payload.tournaments.length,
+    tournamentSnapshots: payload.tournamentSnapshots.length,
+    activityLog: payload.activityLog.length,
+  };
+  const parts: string[] = [];
+  if (counts.players > 0) parts.push(`${counts.players} player${counts.players === 1 ? "" : "s"}`);
+  if (counts.venues > 0) parts.push(`${counts.venues} venue${counts.venues === 1 ? "" : "s"}`);
+  if (counts.courts > 0) parts.push(`${counts.courts} court${counts.courts === 1 ? "" : "s"}`);
+  if (counts.openPlaySessions > 0) {
+    parts.push(`${counts.openPlaySessions} Open Play session${counts.openPlaySessions === 1 ? "" : "s"}`);
+  }
+  if (counts.matches > 0) parts.push(`${counts.matches} match${counts.matches === 1 ? "es" : ""}`);
+  if (counts.liveMatchSnapshots > 0) {
+    parts.push(`${counts.liveMatchSnapshots} live match snapshot${counts.liveMatchSnapshots === 1 ? "" : "s"}`);
+  }
+  if (counts.ratingApplications > 0) {
+    parts.push(`${counts.ratingApplications} rating ledger entr${counts.ratingApplications === 1 ? "y" : "ies"}`);
+  }
+  if (counts.events > 0) parts.push(`${counts.events} event${counts.events === 1 ? "" : "s"}`);
+  if (counts.tournaments > 0) parts.push(`${counts.tournaments} tournament${counts.tournaments === 1 ? "" : "s"}`);
+  if (counts.activityLog > 0) parts.push(`${counts.activityLog} activity entr${counts.activityLog === 1 ? "y" : "ies"}`);
+
+  const isEmpty =
+    counts.players === 0 &&
+    counts.venues === 0 &&
+    counts.courts === 0 &&
+    counts.openPlaySessions === 0 &&
+    counts.matches === 0 &&
+    counts.liveMatchSnapshots === 0 &&
+    counts.ratingApplications === 0 &&
+    counts.events === 0 &&
+    counts.tournaments === 0 &&
+    counts.tournamentSnapshots === 0 &&
+    counts.activityLog === 0;
+
+  const date = new Date(backup.exportedAt);
+  return {
+    exportedAt: backup.exportedAt,
+    exportedAtLabel: Number.isNaN(date.getTime()) ? backup.exportedAt : date.toLocaleString(),
+    counts,
+    parts,
+    isEmpty,
+  };
+}
+
+export interface RestoreSafetyCopy {
+  createdAt: string;
+  key: string;
+  existed: boolean;
+  raw: string | null;
+}
+
+export interface ApplyBackupResult {
+  ok: boolean;
+  error?: string;
+  db?: ClubDatabase;
+  safetyCopyKept: boolean;
+  rolledBack?: boolean;
+}
+
+/**
+ * Applies a previously validated format-2 backup:
+ * 1. Re-validates envelope and payload without changing anything.
+ * 2. Writes and verifies a safety copy of the current raw document.
+ * 3. Replaces the single club document, then reads it back and validates it.
+ * 4. On any failure restores the exact previous raw value and reports the
+ *    outcome honestly (no multi-key atomicity is claimed).
+ */
+export function applyClubBackup(backup: ClubBackupV2, storageArg?: StorageLike): ApplyBackupResult {
+  const check = validateBackupObject(backup);
+  if (!check.ok) return { ok: false, error: check.error, safetyCopyKept: false };
+
+  const storage = resolveStorage(storageArg);
+  if (!storage) return { ok: false, error: "Local storage isn't available in this browser.", safetyCopyKept: false };
+
+  const before = safeGet(storage, CLUB_DB_KEY);
+  if (!before.ok) return { ok: false, error: before.error, safetyCopyKept: false };
+
+  const safety: RestoreSafetyCopy = {
+    createdAt: new Date().toISOString(),
+    key: CLUB_DB_KEY,
+    existed: before.raw !== null,
+    raw: before.raw,
+  };
+  const safetyRaw = JSON.stringify(safety);
+  try {
+    storage.setItem(RESTORE_SAFETY_KEY, safetyRaw);
+    if (storage.getItem(RESTORE_SAFETY_KEY) !== safetyRaw) {
+      return { ok: false, error: "Couldn't verify the safety copy, so nothing was changed.", safetyCopyKept: false };
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Couldn't create the safety copy, so nothing was changed. ${errorText(error)}`,
+      safetyCopyKept: false,
+    };
+  }
+
+  const nextRaw = JSON.stringify(check.backup.payload);
+  const replaced = replaceDocumentVerified(storage, CLUB_DB_KEY, nextRaw, before.raw, (raw) => {
+    try {
+      const parsed = JSON.parse(raw);
+      return validateClubDatabase(parsed).length === 0;
+    } catch {
+      return false;
+    }
+  });
+
+  if (!replaced.ok) {
+    return {
+      ok: false,
+      error: replaced.rolledBack
+        ? "The restore failed. Your previous club database was put back completely."
+        : "The restore failed and the previous club database could not be restored automatically. The safety copy is kept on this device.",
+      safetyCopyKept: true,
+      rolledBack: replaced.rolledBack,
+    };
+  }
+
+  // Publish the exact saved result (read back from storage, not the input).
+  const saved = safeGet(storage, CLUB_DB_KEY);
+  if (!saved.ok || saved.raw !== nextRaw) {
+    const rolledBack = restoreRaw(storage, CLUB_DB_KEY, before.raw);
+    return {
+      ok: false,
+      error: rolledBack
+        ? "The restore could not be verified. Your previous club database was put back completely."
+        : "The restore could not be verified and automatic rollback was incomplete. The safety copy is kept on this device.",
+      safetyCopyKept: true,
+      rolledBack,
+    };
+  }
+  const db = JSON.parse(saved.raw) as ClubDatabase;
+  return { ok: true, db, safetyCopyKept: true };
+}

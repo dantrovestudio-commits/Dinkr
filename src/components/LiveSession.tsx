@@ -11,6 +11,7 @@ import {
   type LiveMatchInput,
   type StoredLiveMatch,
 } from "../storage";
+import Dialog from "./Dialog";
 import { Avatar } from "./ui";
 
 export interface MatchOutcome {
@@ -243,6 +244,8 @@ export default function LiveSession({
       recordedRef.current = true;
       clearedRef.current = true;
       setSaveError(false);
+    } else {
+      setSaveError(true);
     }
     return saved;
   }, [core, config, onFinish]);
@@ -540,7 +543,7 @@ export default function LiveSession({
           <section className="card controls-card" aria-label="Scoring controls">
             <div className="spread" style={{ marginBottom: 14 }}>
               <div>
-                <div className="eyebrow">Rally scoring</div>
+                <div className="eyebrow">Side-out scoring</div>
                 <h3 className="display" style={{ fontSize: 18, letterSpacing: "-.02em", marginTop: 3 }}>Who won the rally?</h3>
               </div>
               <span className="muted mono hidden-sm" style={{ fontSize: 11.5, fontWeight: 700 }}>Keys 1 / 2 score · U undo · S side-out · P pause</span>
@@ -697,9 +700,14 @@ export default function LiveSession({
       </div>
 
       {/* summary modal */}
-      {showSummary && (
-        <div className="scrim" role="dialog" aria-modal="true" aria-label="Match summary" onClick={() => !matchWinner && setShowSummary(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <Dialog
+        open={showSummary}
+        onClose={() => { if (!matchWinner) setShowSummary(false); }}
+        ariaLabel="Match summary"
+        showClose={false}
+        closeOnBackdrop={!matchWinner}
+        className="summary-modal"
+      >
             <div className="summary-hero">
               <div className="trophy-ring"><Trophy size={38} /></div>
               <div className="eyebrow">{endedEarly && !matchWinner ? "Match ended early" : "Full time"}</div>
@@ -746,28 +754,24 @@ export default function LiveSession({
                   onExit();
                 }}
               >
-                <Flag size={15} /> Save &amp; back to dashboard
+                <Flag size={15} /> Finish &amp; back to dashboard
               </button>
-              <button
-                className="btn btn-ghost"
-                onClick={() => {
-                  setCore(initialCore()); setHistory([]); setPendingWinner(null); setMatchWinner(null);
-                  setEndedEarly(false); setShowSummary(false); setElapsed(startScore ? 1122 : 0);
-                  setPaused(false); recordedRef.current = false; clearedRef.current = false;
-                  warnedRef.current = false; winHandledForRef.current = null; setSaveError(false); setShots(8);
-                  toast("Rematch — same teams, clean slate");
-                }}
-              >
-                <RotateCcw size={15} /> Rematch
-              </button>
-              <button className="icon-btn" aria-label="Close summary" onClick={() => setShowSummary(false)}><X size={17} /></button>
+              {!matchWinner && (
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setShowSummary(false)}
+                >
+                  Close summary
+                </button>
+              )}
+              {!matchWinner && (
+                <button className="icon-btn" aria-label="Close summary" onClick={() => setShowSummary(false)}><X size={17} /></button>
+              )}
             </div>
             <p className="muted" style={{ fontSize: 12.5, marginTop: 14, textAlign: "center" }}>
-              Result syncs to your dashboard, rating and win streak when you're a player in this match.
+              Legacy match scoring. Finishing clears this saved snapshot; it does not add records to the club database.
             </p>
-          </div>
-        </div>
-      )}
+      </Dialog>
     </div>
   );
 }
