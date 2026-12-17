@@ -280,26 +280,53 @@ export function loadClubState(storageArg?: StorageLike, now: string = new Date()
 }
 
 /** Validates and saves the whole club database with read-back verification. */
+export type SaveFailureCode = "concurrent-change" | "validation" | "storage";
+
+export type SaveClubResult =
+  | { ok: true }
+  | { ok: false; error: string; code?: SaveFailureCode };
+
+export interface SaveClubOptions {
+  /**
+   * Raw stored value the in-memory database was loaded from. When provided,
+   * the write is refused if storage no longer contains exactly that value,
+   * so a stale tab cannot overwrite a newer database.
+   */
+  expectedRaw?: string | null;
+}
+
+export const CONCURRENT_CHANGE_ERROR =
+  "Another Dinkr tab changed the club database. Reload Dinkr before saving so the newer data isn't overwritten.";
+
 export function saveClubDatabase(
   db: ClubDatabase,
   storageArg?: StorageLike,
-): { ok: true } | { ok: false; error: string } {
+  options?: SaveClubOptions,
+): SaveClubResult {
   const storage = resolveStorage(storageArg);
-  if (!storage) return { ok: false, error: "Local storage isn't available in this browser." };
-  return writeClubDatabase(db, storage);
+  if (!storage) return { ok: false, error: "Local storage isn't available in this browser.", code: "storage" };
+  return writeClubDatabase(db, storage, options);
 }
 
 function writeClubDatabase(
   db: ClubDatabase,
   storage: StorageLike,
-): { ok: true } | { ok: false; error: string } {
+  options?: SaveClubOptions,
+): SaveClubResult {
   const issues = validateClubDatabase(db);
   if (issues.length > 0) {
-    return { ok: false, error: `The club database is invalid and was not saved. ${describeIssues(issues)}` };
+    return {
+      ok: false,
+      code: "validation",
+      error: `The club database is invalid and was not saved. ${describeIssues(issues)}`,
+    };
   }
   const nextRaw = JSON.stringify(db);
   const before = safeGet(storage, CLUB_DB_KEY);
-  if (!before.ok) return { ok: false, error: before.error };
+  if (!before.ok) return { ok: false, error: before.error, code: "storage" };
+  if (options && "expectedRaw" in options && before.raw !== options.expectedRaw) {
+    return { ok: false, error: CONCURRENT_CHANGE_ERROR, code: "concurrent-change" };
+  }
 
   const result = replaceDocumentVerified(storage, CLUB_DB_KEY, nextRaw, before.raw, (raw) => {
     try {
@@ -312,6 +339,7 @@ function writeClubDatabase(
   if (!result.ok) {
     return {
       ok: false,
+      code: "storage",
       error: result.rolledBack
         ? `The club database could not be saved. ${result.error} The previous data was kept.`
         : `The club database could not be saved. ${result.error} The previous state could not be restored automatically.`,
@@ -701,7 +729,17 @@ export function applyClubBackup(
 
   // The primary document must still be the exact value we are about to protect.
   const stillBeforePublish = safeGet(storage, CLUB_DB_KEY);
-  if (!stillBeforePublish.ok || stillBeforePublish.raw !== before.raw) {
+  if (!stillBeforePublish.ok) {
+    return {
+      ok: false,
+      error: `Couldn't re-read the club database before publishing the safety copy, so the restore was stopped. This restore did not change the club database. A verified safety copy of the database as it was when this restore started is kept at ${stagingKey}; your previous safety copy was not replaced. ${stillBeforePublish.error}`,
+      safetyCopyKept: true,
+      safetyCopyKey: stagingKey,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+    };
+  }
+  if (stillBeforePublish.raw !== before.raw) {
     return {
       ok: false,
       error: `The club database changed on this device while the restore was being prepared, so the restore was stopped before replacing it. A verified safety copy of the database as it was when this restore started is kept at ${stagingKey}; your previous safety copy was not replaced. Review the current database and try the restore again.`,
@@ -742,7 +780,17 @@ export function applyClubBackup(
   }
 
   const stillBeforeReplace = safeGet(storage, CLUB_DB_KEY);
-  if (!stillBeforeReplace.ok || stillBeforeReplace.raw !== before.raw) {
+  if (!stillBeforeReplace.ok) {
+    return {
+      ok: false,
+      error: `Couldn't re-read the club database before replacing it, so the restore was stopped. This restore did not change the club database. The safety copy at ${RESTORE_SAFETY_KEY} holds the database as it was when this restore started. ${stillBeforeReplace.error}`,
+      safetyCopyKept: true,
+      safetyCopyKey: RESTORE_SAFETY_KEY,
+      safetyCopyPublished: true,
+      primaryState: "unchanged",
+    };
+  }
+  if (stillBeforeReplace.raw !== before.raw) {
     return {
       ok: false,
       error: `The club database changed on this device while the restore was being prepared, so the restore was stopped before replacing it. The safety copy at ${RESTORE_SAFETY_KEY} holds the database as it was when this restore started. Review the current database and try the restore again.`,

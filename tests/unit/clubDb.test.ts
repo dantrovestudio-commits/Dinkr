@@ -809,3 +809,120 @@ describe('format-2 backup envelope and restore', () => {
     expect(store.snapshot()).toEqual(before);
   });
 });
+
+describe('expected-raw write protection', () => {
+  it('saves when the stored raw still matches the loaded baseline', () => {
+    const next = dbWithPlayer(makePlayer('p1', 'Alice'));
+    store.setItem(CLUB_DB_KEY, JSON.stringify(createEmptyClubDatabase(NOW)));
+    const baseline = store.getItem(CLUB_DB_KEY);
+
+    const result = saveClubDatabase(next, store, { expectedRaw: baseline });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(store.getItem(CLUB_DB_KEY)!).players).toHaveLength(1);
+  });
+
+  it('refuses to overwrite a newer database from a stale tab and leaves it byte-identical', () => {
+    const newer = JSON.stringify(dbWithPlayer(makePlayer('p2', 'Newer')));
+    store.setItem(CLUB_DB_KEY, newer);
+
+    const result = saveClubDatabase(dbWithPlayer(makePlayer('p1', 'Stale')), store, { expectedRaw: 'stale-raw' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('concurrent-change');
+    expect(result.error).toMatch(/Another Dinkr tab changed the club database/);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(newer);
+  });
+
+  it('treats an expected-null baseline as a mismatch when data now exists', () => {
+    const existing = JSON.stringify(createEmptyClubDatabase(NOW));
+    store.setItem(CLUB_DB_KEY, existing);
+
+    const result = saveClubDatabase(createEmptyClubDatabase(NOW), store, { expectedRaw: null });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('concurrent-change');
+    expect(store.getItem(CLUB_DB_KEY)).toBe(existing);
+  });
+
+  it('reports a storage read failure instead of claiming a concurrent change', () => {
+    store.setItem(CLUB_DB_KEY, JSON.stringify(createEmptyClubDatabase(NOW)));
+    store.failNextGetKey = CLUB_DB_KEY;
+
+    const result = saveClubDatabase(createEmptyClubDatabase(NOW), store, { expectedRaw: 'x' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('storage');
+    expect(result.error).toMatch(/Simulated read failure/);
+    expect(result.error).not.toMatch(/Another Dinkr tab/);
+  });
+
+  it('keeps the previous raw value when the protected write fails', () => {
+    const previous = JSON.stringify(createEmptyClubDatabase(NOW));
+    store.setItem(CLUB_DB_KEY, previous);
+    store.failNextSetKey = CLUB_DB_KEY;
+
+    const result = saveClubDatabase(dbWithPlayer(makePlayer('p1', 'Alice')), store, { expectedRaw: previous });
+    expect(result.ok).toBe(false);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previous);
+  });
+});
+
+describe('restore re-read accuracy (L2-LOW-1)', () => {
+  function failPrimaryReadAt(occurrence: number): StorageLike {
+    let reads = 0;
+    return {
+      getItem(key) {
+        if (key === CLUB_DB_KEY) {
+          reads += 1;
+          if (reads === occurrence) throw new Error('primary read failed');
+        }
+        return store.getItem(key);
+      },
+      setItem(key, value) {
+        store.setItem(key, value);
+      },
+      removeItem(key) {
+        store.removeItem(key);
+      },
+    };
+  }
+
+  function validBackup() {
+    const backup = createClubBackup(dbWithPlayer(makePlayer('p2', 'Replacement')), '2026-12-16T12:30:00.000Z');
+    const check = validateClubBackup(JSON.stringify(backup));
+    expect(check.ok).toBe(true);
+    if (!check.ok) throw new Error('invalid fixture');
+    return check.backup;
+  }
+
+  it('reports a read failure before the safety publish as a read failure, not a concurrent change', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const before = store.snapshot();
+
+    const applied = applyClubBackup(validBackup(), failPrimaryReadAt(2), { createStagingSuffix: () => 'stage-read-fail' });
+    expect(applied.ok).toBe(false);
+    expect(applied.error).toMatch(/Couldn't re-read the club database/);
+    expect(applied.error).not.toMatch(/changed on this device/);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    const staging = store.getItem(`${RESTORE_SAFETY_PENDING_PREFIX}stage-read-fail`);
+    expect(staging).not.toBeNull();
+    expect(JSON.parse(staging!).raw).toBe(previousRaw);
+    // Only the new staging safety copy was added.
+    expect(store.snapshot()[CLUB_DB_KEY]).toBe(before[CLUB_DB_KEY]);
+  });
+
+  it('reports a read failure before the primary replacement as a read failure and keeps the published safety copy', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+
+    const applied = applyClubBackup(validBackup(), failPrimaryReadAt(3), { createStagingSuffix: () => 'stage-read-2' });
+    expect(applied.ok).toBe(false);
+    expect(applied.error).toMatch(/Couldn't re-read the club database/);
+    expect(applied.error).not.toMatch(/changed on this device/);
+    expect(applied.safetyCopyPublished).toBe(true);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
+    expect(JSON.parse(store.getItem(RESTORE_SAFETY_KEY)!).raw).toBe(previousRaw);
+  });
+});

@@ -100,6 +100,9 @@ export function usePwaUpdate({ busy, reason, workLabel }: UsePwaUpdateOptions): 
     };
     const onHeartbeat = () => {
       coordinator.heartbeat();
+      // Not every browser (or embedding context) exposes Service Worker
+      // support; never touch it unguarded from a recurring timer.
+      if (!("serviceWorker" in navigator)) return;
       void navigator.serviceWorker
         .getRegistration()
         .then((registration) => {
