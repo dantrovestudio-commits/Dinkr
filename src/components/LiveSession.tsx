@@ -12,6 +12,7 @@ import {
   type StoredLiveMatch,
 } from "../storage";
 import Dialog from "./Dialog";
+import { computeEarlyEndOutcome, isLegacyMatchFinished } from "./legacyOutcome";
 import { Avatar } from "./ui";
 
 export interface MatchOutcome {
@@ -83,12 +84,15 @@ export default function LiveSession({
   const [paused, setPaused] = useState(() => resume?.paused ?? false);
   const [pendingWinner, setPendingWinner] = useState<TeamId | null>(() => resume?.pendingWinner ?? null);
   const [matchWinner, setMatchWinner] = useState<TeamId | null>(() => resume?.matchWinner ?? null);
-  const [showSummary, setShowSummary] = useState(false);
   const [endedEarly, setEndedEarly] = useState(() => resume?.endedEarly ?? false);
+  // A resumed early-ended match opens on its finished summary, never on an
+  // apparently active scoring screen (L-4).
+  const [showSummary, setShowSummary] = useState(() => resume?.endedEarly ?? false);
   const [timeouts, setTimeouts] = useState<{ A: number; B: number }>(() => resume?.timeouts ?? { A: 0, B: 0 });
   const [saveError, setSaveError] = useState(false);
   const recordedRef = useRef(resume?.recorded ?? false);
-  const clearedRef = useRef(false);
+  const clearedRef = useRef(resume?.recorded ?? false);
+  const finishOutcomeRef = useRef<{ winner: TeamId; games: GameResult[]; completed: boolean } | null>(null);
   const warnedRef = useRef(false);
   const winHandledForRef = useRef<Core | null>(null);
   const snapshotRef = useRef<LiveMatchInput | null>(null);
@@ -96,12 +100,25 @@ export default function LiveSession({
   const feedRef = useRef<HTMLDivElement>(null);
 
   const isOver = pendingWinner !== null || matchWinner !== null;
+  const isFinished = isLegacyMatchFinished({ matchWinner, endedEarly });
+  const scoringBlocked = isOver || endedEarly;
+  // The early-end outcome is a pure function of the terminal core state. It is
+  // shown in the summary and recorded (once) by the first finish attempt so a
+  // retry always sends the exact same winner and partial-game data (L-4).
+  const earlyOutcome = useMemo(
+    () => computeEarlyEndOutcome(core, pendingWinner, matchWinner),
+    [core, pendingWinner, matchWinner],
+  );
+  const resolveFinishOutcome = (): { winner: TeamId; games: GameResult[]; completed: boolean } => {
+    if (!finishOutcomeRef.current) finishOutcomeRef.current = { ...earlyOutcome, completed: false };
+    return finishOutcomeRef.current;
+  };
 
   useEffect(() => {
-    if (paused || matchWinner) return;
+    if (paused || isFinished) return;
     const id = window.setInterval(() => setElapsed((e) => e + 1), 1000);
     return () => window.clearInterval(id);
-  }, [paused, matchWinner]);
+  }, [paused, isFinished]);
 
   useEffect(() => {
     feedRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -131,7 +148,7 @@ export default function LiveSession({
     const bp = b >= config.target - 1 && b >= a + 1;
     return ap || bp;
   };
-  const gamePoint = !isOver && isGamePoint(core.a, core.b);
+  const gamePoint = !scoringBlocked && isGamePoint(core.a, core.b);
 
   const checkWin = (a: number, b: number): TeamId | null => {
     const t = config.target;
@@ -153,7 +170,7 @@ export default function LiveSession({
   /** Award a rally to `rallyWinner`. cause 'fault' = opponent faulted. */
   const awardRally = useCallback(
     (rallyWinner: TeamId, cause: "rally" | "fault", faultTeam?: TeamId) => {
-      if (isOver) return;
+      if (isOver || endedEarly) return;
       setHistory((h) => [...h.slice(-29), core]);
       setCore((prev) => {
         const next: Core = {
@@ -199,12 +216,12 @@ export default function LiveSession({
       setShots(8);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
-    [core, isOver, shots, elapsed, doubles, config]
+    [core, isOver, endedEarly, shots, elapsed, doubles, config]
   );
 
   // Resolve game / match wins after every score change
   useEffect(() => {
-    if (isOver) return;
+    if (isOver || endedEarly) return;
     const w = checkWin(core.a, core.b);
     if (!w) return;
     // Never resolve the same score twice (e.g. when resuming a saved match,
@@ -291,6 +308,7 @@ export default function LiveSession({
   }, []);
 
   const undo = useCallback(() => {
+    if (isFinished) return;
     if (history.length === 0) return;
     const prev = history[history.length - 1];
     setHistory((h) => h.slice(0, -1));
@@ -300,10 +318,10 @@ export default function LiveSession({
     recordedRef.current = false;
     clearedRef.current = false;
     toast("Last rally undone");
-  }, [history, toast]);
+  }, [history, isFinished, toast]);
 
   const manualSideOut = useCallback(() => {
-    if (isOver) return;
+    if (isOver || endedEarly) return;
     setHistory((h) => [...h.slice(-29), core]);
     setCore((prev) => ({
       ...prev,
@@ -315,10 +333,10 @@ export default function LiveSession({
       }),
     }));
     toast(`Side out — ${teamName(other(core.serving))} to serve`);
-  }, [core, isOver, toast, elapsed, config]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [core, isOver, endedEarly, toast, elapsed, config]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nextGame = () => {
-    if (!pendingWinner || matchWinner) return;
+    if (!pendingWinner || matchWinner || endedEarly) return;
     setHistory((h) => [...h.slice(-29), core]);
     setCore((prev) => ({
       ...prev, a: 0, b: 0, serving: pendingWinner, serverNum: 1,
@@ -334,6 +352,7 @@ export default function LiveSession({
   };
 
   const callTimeout = (t: TeamId) => {
+    if (isFinished) return;
     setTimeouts((x) => ({ ...x, [t]: x[t] + 1 }));
     setPaused(true);
     setCore((prev) => ({
@@ -344,15 +363,10 @@ export default function LiveSession({
   };
 
   const endMatch = () => {
-    const winner: TeamId = core.gamesWonA !== core.gamesWonB
-      ? (core.gamesWonA > core.gamesWonB ? "A" : "B")
-      : core.a >= core.b ? "A" : "B";
+    if (isFinished) return;
+    const outcome = resolveFinishOutcome();
     setEndedEarly(true);
-    const gamesToRecord: GameResult[] =
-      pendingWinner || matchWinner || core.a + core.b === 0
-        ? core.gameResults
-        : [...core.gameResults, { a: core.a, b: core.b, winner }];
-    recordOutcome(winner, false, gamesToRecord);
+    recordOutcome(outcome.winner, outcome.completed, outcome.games);
     setShowSummary(true);
     setPaused(true);
   };
@@ -362,7 +376,7 @@ export default function LiveSession({
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA") return;
-      if (showSummary) return;
+      if (showSummary || isFinished) return;
       if (e.key === "1") awardRally("A", "rally");
       else if (e.key === "2") awardRally("B", "rally");
       else if (e.key.toLowerCase() === "u") undo();
@@ -371,7 +385,7 @@ export default function LiveSession({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [awardRally, undo, manualSideOut, showSummary]);
+  }, [awardRally, undo, manualSideOut, showSummary, isFinished]);
 
   const outcomeLabel = (t: TeamId) => {
     if (matchWinner) return "Match decided";
@@ -394,7 +408,8 @@ export default function LiveSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [core.mvpPoints, config]);
 
-  const winnerTeam: TeamId | null = matchWinner ?? (showSummary && endedEarly ? (core.gamesWonA >= core.gamesWonB && core.a >= core.b ? "A" : core.gamesWonB > core.gamesWonA || core.b > core.a ? "B" : "A") : null);
+  const winnerTeam: TeamId | null = matchWinner ?? (endedEarly ? earlyOutcome.winner : null);
+  const summaryGames = endedEarly ? earlyOutcome.games : core.gameResults;
 
   const courtSpots = (t: TeamId) => {
     // A plays the left half, B the right half. Serve side swaps by score parity.
@@ -435,10 +450,10 @@ export default function LiveSession({
         <span className={`timer-chip ${paused ? "paused" : ""}`} title={paused ? "Paused" : "Running"}>
           <Timer size={15} /> {fmtTime(elapsed)}{paused && <span style={{ fontSize: 11 }}>PAUSED</span>}
         </span>
-        <button className="btn btn-ghost sm" onClick={() => setPaused((p) => !p)}>
+        <button className="btn btn-ghost sm" onClick={() => setPaused((p) => !p)} disabled={isFinished}>
           {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? "Resume" : "Pause"}
         </button>
-        <button className="btn btn-danger sm" onClick={endMatch}><Flag size={14} /> End match</button>
+        <button className="btn btn-danger sm" onClick={endMatch} disabled={isFinished}><Flag size={14} /> End match</button>
       </div>
 
       {saveError && (
@@ -526,7 +541,7 @@ export default function LiveSession({
                   {core.gameResults[core.gameResults.length - 1]?.a}–{core.gameResults[core.gameResults.length - 1]?.b} · Games {core.gamesWonA}–{core.gamesWonB}
                 </span>
                 <span style={{ flex: 1 }} />
-                <button className="btn btn-primary sm" onClick={nextGame}>Start Game {core.gameResults.length + 1} <Play size={13} /></button>
+                <button className="btn btn-primary sm" onClick={nextGame} disabled={endedEarly}>Start Game {core.gameResults.length + 1} <Play size={13} /></button>
               </div>
             )}
             {matchWinner && (
@@ -549,11 +564,11 @@ export default function LiveSession({
               <span className="muted mono hidden-sm" style={{ fontSize: 11.5, fontWeight: 700 }}>Keys 1 / 2 score · U undo · S side-out · P pause</span>
             </div>
             <div className="point-btns">
-              <button className="point-btn a" onClick={() => awardRally("A", "rally")} disabled={isOver} aria-label={`Point for ${config.teamAName}`}>
+              <button className="point-btn a" onClick={() => awardRally("A", "rally")} disabled={scoringBlocked} aria-label={`Point for ${config.teamAName}`}>
                 <span className="pb-top"><span className="pb-label">Point — {config.teamAName.split(" ")[0]}</span><span className="kbd">1</span></span>
                 <span className="pb-sub">{outcomeLabel("A" as TeamId)}</span>
               </button>
-              <button className="point-btn b" onClick={() => awardRally("B", "rally")} disabled={isOver} aria-label={`Point for ${config.teamBName}`}>
+              <button className="point-btn b" onClick={() => awardRally("B", "rally")} disabled={scoringBlocked} aria-label={`Point for ${config.teamBName}`}>
                 <span className="pb-top"><span className="pb-label">Point — {config.teamBName.split(" ")[0]}</span><span className="kbd">2</span></span>
                 <span className="pb-sub">{outcomeLabel("B" as TeamId)}</span>
               </button>
@@ -562,16 +577,16 @@ export default function LiveSession({
             <div className="ctl-row">
               <span className="ctl-label">Rally length</span>
               <span className="rally-stepper" aria-label="Rally shot count">
-                <button onClick={() => setShots((s) => Math.max(1, s - 1))} aria-label="Fewer shots"><Minus size={14} /></button>
+                <button onClick={() => setShots((s) => Math.max(1, s - 1))} disabled={scoringBlocked} aria-label="Fewer shots"><Minus size={14} /></button>
                 <span className="rv">{shots} shots</span>
-                <button onClick={() => setShots((s) => Math.min(60, s + 1))} aria-label="More shots"><Plus size={14} /></button>
+                <button onClick={() => setShots((s) => Math.min(60, s + 1))} disabled={scoringBlocked} aria-label="More shots"><Plus size={14} /></button>
               </span>
               <span className="sep" />
-              <button className="btn btn-ghost sm" disabled={isOver} onClick={() => awardRally("B", "fault", "A")}><Bomb size={14} /> Fault · {config.teamAName.split(" ")[0]}</button>
-              <button className="btn btn-ghost sm" disabled={isOver} onClick={() => awardRally("A", "fault", "B")}><Bomb size={14} /> Fault · {config.teamBName.split(" ")[0]}</button>
+              <button className="btn btn-ghost sm" disabled={scoringBlocked} onClick={() => awardRally("B", "fault", "A")}><Bomb size={14} /> Fault · {config.teamAName.split(" ")[0]}</button>
+              <button className="btn btn-ghost sm" disabled={scoringBlocked} onClick={() => awardRally("A", "fault", "B")}><Bomb size={14} /> Fault · {config.teamBName.split(" ")[0]}</button>
               <span className="sep" />
-              <button className="btn btn-ghost sm" disabled={isOver} onClick={manualSideOut}><Repeat2 size={14} /> Side out</button>
-              <button className="btn btn-ghost sm" onClick={undo} disabled={history.length === 0}><Undo2 size={14} /> Undo{history.length ? ` (${history.length})` : ""}</button>
+              <button className="btn btn-ghost sm" disabled={scoringBlocked} onClick={manualSideOut}><Repeat2 size={14} /> Side out</button>
+              <button className="btn btn-ghost sm" onClick={undo} disabled={history.length === 0 || isFinished}><Undo2 size={14} /> Undo{history.length ? ` (${history.length})` : ""}</button>
             </div>
             <p className="muted" style={{ fontSize: 12.5, marginTop: 12, lineHeight: 1.5 }}>
               Traditional scoring: only the serving team scores. Receivers win the serve instead — second serve, then side out. Dinkr calls it for you.
@@ -664,12 +679,12 @@ export default function LiveSession({
           <section className="card card-pad" aria-label="Session tools">
             <div className="eyebrow">Courtside tools</div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-              <button className="btn btn-ghost sm" onClick={() => callTimeout("A")} disabled={isOver}><Hourglass size={14} /> Timeout {config.teamAName.split(" ")[0]} ({timeouts.A})</button>
-              <button className="btn btn-ghost sm" onClick={() => callTimeout("B")} disabled={isOver}><Hourglass size={14} /> Timeout {config.teamBName.split(" ")[0]} ({timeouts.B})</button>
-              <button className="btn btn-ghost sm" onClick={() => { setPaused((p) => !p); toast(paused ? "Timer resumed" : "Timer paused"); }}>
+              <button className="btn btn-ghost sm" onClick={() => callTimeout("A")} disabled={scoringBlocked}><Hourglass size={14} /> Timeout {config.teamAName.split(" ")[0]} ({timeouts.A})</button>
+              <button className="btn btn-ghost sm" onClick={() => callTimeout("B")} disabled={scoringBlocked}><Hourglass size={14} /> Timeout {config.teamBName.split(" ")[0]} ({timeouts.B})</button>
+              <button className="btn btn-ghost sm" disabled={isFinished} onClick={() => { setPaused((p) => !p); toast(paused ? "Timer resumed" : "Timer paused"); }}>
                 {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? "Resume" : "Pause timer"}
               </button>
-              <button className="btn btn-ghost sm" onClick={() => { if (window.confirm("Reset this match? Scores and stats will restart.")) { setCore(initialCore()); setHistory([]); setPendingWinner(null); setMatchWinner(null); setElapsed(startScore ? 1122 : 0); recordedRef.current = false; clearedRef.current = false; warnedRef.current = false; winHandledForRef.current = null; setSaveError(false); setEndedEarly(false); toast("Match reset"); } }}>
+              <button className="btn btn-ghost sm" disabled={isFinished} onClick={() => { if (isFinished) return; if (window.confirm("Reset this match? Scores and stats will restart.")) { setCore(initialCore()); setHistory([]); setPendingWinner(null); setMatchWinner(null); setElapsed(startScore ? 1122 : 0); recordedRef.current = false; clearedRef.current = false; warnedRef.current = false; winHandledForRef.current = null; finishOutcomeRef.current = null; setSaveError(false); setEndedEarly(false); toast("Match reset"); } }}>
                 <RotateCcw size={14} /> Reset match
               </button>
             </div>
@@ -702,10 +717,10 @@ export default function LiveSession({
       {/* summary modal */}
       <Dialog
         open={showSummary}
-        onClose={() => { if (!matchWinner) setShowSummary(false); }}
+        onClose={() => { if (!isFinished) setShowSummary(false); }}
         ariaLabel="Match summary"
         showClose={false}
-        closeOnBackdrop={!matchWinner}
+        closeOnBackdrop={!isFinished}
         className="summary-modal"
       >
             <div className="summary-hero">
@@ -722,10 +737,10 @@ export default function LiveSession({
               </div>
               <div className="muted" style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", marginTop: 6 }}>Games won</div>
               <div className="game-chips">
-                {[...core.gameResults, ...(endedEarly && !matchWinner && !pendingWinner && core.a + core.b > 0 ? [{ a: core.a, b: core.b, winner: winnerTeam ?? "A" } as GameResult] : [])].map((g, i) => (
+                {summaryGames.map((g, i) => (
                   <span className="gc" key={i}>Game {i + 1}: <b className={g.winner === "A" ? "win-a" : "win-b"}>{g.a}–{g.b}</b></span>
                 ))}
-                {core.gameResults.length === 0 && !endedEarly && <span className="gc">No completed games</span>}
+                {summaryGames.length === 0 && !endedEarly && <span className="gc">No completed games</span>}
               </div>
             </div>
 
@@ -750,13 +765,16 @@ export default function LiveSession({
                 className="btn btn-primary"
                 style={{ flex: 1 }}
                 onClick={() => {
-                  if (winnerTeam && !recordOutcome(winnerTeam, !!matchWinner)) return;
+                  if (endedEarly) {
+                    const outcome = resolveFinishOutcome();
+                    if (!recordOutcome(outcome.winner, outcome.completed, outcome.games)) return;
+                  } else if (winnerTeam && !recordOutcome(winnerTeam, !!matchWinner)) return;
                   onExit();
                 }}
               >
                 <Flag size={15} /> Finish &amp; back to dashboard
               </button>
-              {!matchWinner && (
+              {!matchWinner && !endedEarly && (
                 <button
                   className="btn btn-ghost"
                   onClick={() => setShowSummary(false)}
@@ -764,7 +782,7 @@ export default function LiveSession({
                   Close summary
                 </button>
               )}
-              {!matchWinner && (
+              {!matchWinner && !endedEarly && (
                 <button className="icon-btn" aria-label="Close summary" onClick={() => setShowSummary(false)}><X size={17} /></button>
               )}
             </div>

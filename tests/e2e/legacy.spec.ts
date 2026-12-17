@@ -125,6 +125,92 @@ test.describe('transitional legacy live route', () => {
     expect(snapshotAfter).not.toBeNull();
     expect(JSON.parse(snapshotAfter!).core.a).toBe(0);
     expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(clubRawBefore);
+  });
+
+  test('a resumed early-ended match opens on a non-dismissible finished summary', async ({ page }) => {
+    const snapshot = legacyLiveFixture({ a: 5, b: 3, endedEarly: true, recorded: false });
+    await seedLocalStorage(page, { [LEGACY_LIVE_KEY]: JSON.stringify(snapshot) });
+    await page.goto('./');
+
+    await page.getByRole('button', { name: 'Resume' }).click();
+    const summary = page.getByRole('dialog', { name: 'Match summary' });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText('Match ended early');
+    await expect(summary).toContainText('Game 1: 5–3');
+    await expect(summary.getByRole('button', { name: /Close summary/i })).toHaveCount(0);
+
+    // Escape, scoring keys, undo and side-out cannot dismiss or mutate it.
+    await page.keyboard.press('Escape');
+    await expect(summary).toBeVisible();
+    await page.keyboard.press('1');
+    await page.keyboard.press('u');
+    await page.keyboard.press('s');
+    await page.keyboard.press('p');
+    await expect(page.locator('.sb-score.team-a')).toHaveText('5');
+    await expect(page.locator('.sb-score.team-b')).toHaveText('3');
+    await expect(summary.locator('.gc')).toHaveCount(1);
+    await expect(summary).toContainText('Game 1: 5–3');
+
+    const clubRawBefore = await page.evaluate((key) => localStorage.getItem(key)!, CLUB_DB_KEY);
+    await summary.getByRole('button', { name: /Finish & back to dashboard/i }).click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await expect(summary).toHaveCount(0);
+    expect(await page.evaluate((key) => localStorage.getItem(key), LEGACY_LIVE_KEY)).toBeNull();
+    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(clubRawBefore);
+  });
+
+  test('early end keeps the summary open after a failed finish and retries the same partial game', async ({ page }) => {
+    const snapshot = legacyLiveFixture({ a: 5, b: 3 });
+    const history = JSON.stringify([{ id: 'legacy-history-kept' }]);
+    await seedLocalStorage(page, { [LEGACY_LIVE_KEY]: JSON.stringify(snapshot), 'dinkr.history.v1': history });
+    await page.goto('./');
+    const clubRawBefore = await page.evaluate((key) => localStorage.getItem(key)!, CLUB_DB_KEY);
+    await page.getByRole('button', { name: 'Resume' }).click();
+
+    // Block removal of the legacy snapshot at runtime so the failure can be undone.
+    await page.evaluate(() => {
+      const original = Storage.prototype.removeItem;
+      (window as unknown as { __dinkrOriginalRemove: typeof original }).__dinkrOriginalRemove = original;
+      Storage.prototype.removeItem = function (key: string) {
+        if (key === 'dinkr.live.v1') return;
+        return original.call(this, key);
+      };
+    });
+
+    await page.getByRole('button', { name: 'End match' }).click();
+    const summary = page.getByRole('dialog', { name: 'Match summary' });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText('Match ended early');
+    await expect(summary.locator('.gc')).toHaveCount(1);
+    await expect(summary).toContainText('Game 1: 5–3');
+
+    // The ended match no longer accepts scoring input.
+    await page.keyboard.press('1');
+    await page.keyboard.press('u');
+    await expect(summary).toContainText('Game 1: 5–3');
+    await expect(page.locator('.sb-score.team-a')).toHaveText('5');
+
+    await summary.getByRole('button', { name: /Finish & back to dashboard/i }).click();
+    await expect(page).toHaveURL(/#\/live$/);
+    await expect(summary).toBeVisible();
+    await expect(summary.getByText(/Couldn't save the result/i)).toBeVisible();
+    const saved = JSON.parse((await page.evaluate((key) => localStorage.getItem(key), LEGACY_LIVE_KEY))!);
+    expect(saved.endedEarly).toBe(true);
+    expect(saved.core.a).toBe(5);
+    expect(saved.core.b).toBe(3);
+    await expect(summary.locator('.gc')).toHaveCount(1);
+    await expect(summary).toContainText('Game 1: 5–3');
+
+    // Retry after storage recovers: the same outcome is recorded and the snapshot clears.
+    await page.evaluate(() => {
+      const w = window as unknown as { __dinkrOriginalRemove: typeof Storage.prototype.removeItem };
+      Storage.prototype.removeItem = w.__dinkrOriginalRemove;
+    });
+    await summary.getByRole('button', { name: /Finish & back to dashboard/i }).click();
+    await expect(page).toHaveURL(/#\/dashboard$/);
+    await expect(summary).toHaveCount(0);
+    expect(await page.evaluate((key) => localStorage.getItem(key), LEGACY_LIVE_KEY)).toBeNull();
     expect(await page.evaluate(() => localStorage.getItem('dinkr.history.v1'))).toBe(history);
+    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(clubRawBefore);
   });
 });
