@@ -207,6 +207,136 @@ describe('corrupt data recovery', () => {
     expect(store.getItem(rescue.key!)).toBe(raw);
   });
 
+  it('never treats an unreadable base rescue slot as empty and writes nothing (L-1)', () => {
+    const older = '{"previous":"rescue"}';
+    const raw = 'new-corrupt-raw';
+    store = memoryStorage({ [CLUB_DB_KEY]: raw, [CLUB_RESCUE_KEY]: older });
+    const before = store.snapshot();
+
+    store.failNextGetKey = CLUB_RESCUE_KEY;
+    const rescue = preserveRescueCopy(raw, store);
+    expect(rescue.saved).toBe(false);
+    expect(rescue.key).toBeNull();
+    expect(rescue.error).toMatch(/Simulated read failure/);
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it('never treats an unreadable candidate rescue slot as free and writes nothing (L-1)', () => {
+    const older = '{"previous":"rescue"}';
+    const raw = 'new-corrupt-raw';
+    const candidate = `${CLUB_RESCUE_KEY}.candidate-read-fail`;
+    store = memoryStorage({ [CLUB_DB_KEY]: raw, [CLUB_RESCUE_KEY]: older });
+    const before = store.snapshot();
+
+    store.failNextGetKey = candidate;
+    const rescue = preserveRescueCopy(raw, store, { createCandidateSuffix: () => 'candidate-read-fail' });
+    expect(rescue.saved).toBe(false);
+    expect(rescue.key).toBeNull();
+    expect(rescue.error).toMatch(/free/);
+    expect(store.snapshot()).toEqual(before);
+    expect(store.getItem(candidate)).toBeNull();
+  });
+
+  it('skips occupied candidates, including timestamp collisions, without overwriting any of them (L-1)', () => {
+    const older = '{"previous":"rescue"}';
+    const raw = 'new-corrupt-raw';
+    const occupied1 = `${CLUB_RESCUE_KEY}.collision-1`;
+    const occupied2 = `${CLUB_RESCUE_KEY}.collision-2`;
+    store = memoryStorage({
+      [CLUB_DB_KEY]: raw,
+      [CLUB_RESCUE_KEY]: older,
+      [occupied1]: 'first-candidate',
+      [occupied2]: 'second-candidate',
+    });
+    const suffixes = ['collision-1', 'collision-2', 'collision-free'];
+    let next = 0;
+
+    const rescue = preserveRescueCopy(raw, store, { createCandidateSuffix: () => suffixes[next++] });
+    expect(rescue.saved).toBe(true);
+    expect(rescue.key).toBe(`${CLUB_RESCUE_KEY}.collision-free`);
+    expect(store.getItem(CLUB_RESCUE_KEY)).toBe(older);
+    expect(store.getItem(occupied1)).toBe('first-candidate');
+    expect(store.getItem(occupied2)).toBe('second-candidate');
+    expect(store.getItem(rescue.key!)).toBe(raw);
+  });
+
+  it('bounds candidate retries on repeated collisions and overwrites nothing (L-1)', () => {
+    const older = '{"previous":"rescue"}';
+    const occupied = `${CLUB_RESCUE_KEY}.always-occupied`;
+    store = memoryStorage({ [CLUB_RESCUE_KEY]: older, [occupied]: 'keep-me' });
+    const before = store.snapshot();
+
+    const rescue = preserveRescueCopy('new-raw', store, {
+      createCandidateSuffix: () => 'always-occupied',
+      maxCandidates: 3,
+    });
+    expect(rescue.saved).toBe(false);
+    expect(rescue.error).toMatch(/unused rescue slot/);
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it('reports a rescue write failure accurately and preserves existing copies (L-1)', () => {
+    store = memoryStorage({ [CLUB_DB_KEY]: 'broken', [CLUB_RESCUE_KEY]: '{"older":"keep"}' });
+    const candidate = `${CLUB_RESCUE_KEY}.write-fail`;
+    store.failNextSetKey = candidate;
+
+    const rescue = preserveRescueCopy('broken', store, { createCandidateSuffix: () => 'write-fail' });
+    expect(rescue.saved).toBe(false);
+    expect(rescue.key).toBeNull();
+    expect(store.getItem(CLUB_RESCUE_KEY)).toBe('{"older":"keep"}');
+    expect(store.getItem(candidate)).toBeNull();
+  });
+
+  it('reports rescue read-back mismatch and read-back exceptions without claiming success (L-1)', () => {
+    const raw = 'broken-raw';
+    const makeWrapper = (mode: 'mismatch' | 'throw') => {
+      let reads = 0;
+      const wrapper: StorageLike = {
+        getItem(key) {
+          if (key === CLUB_RESCUE_KEY) {
+            reads += 1;
+            if (reads >= 2 && mode === 'mismatch') return '__tampered__';
+            if (reads >= 2 && mode === 'throw') throw new Error('read-back blew up');
+          }
+          return store.getItem(key);
+        },
+        setItem(key, value) {
+          store.setItem(key, value);
+        },
+        removeItem(key) {
+          store.removeItem(key);
+        },
+      };
+      return wrapper;
+    };
+
+    store = memoryStorage({ [CLUB_DB_KEY]: raw });
+    const mismatched = preserveRescueCopy(raw, makeWrapper('mismatch'));
+    expect(mismatched.saved).toBe(false);
+    expect(mismatched.key).toBeNull();
+    expect(mismatched.error).toMatch(/could not be verified/);
+
+    store = memoryStorage({ [CLUB_DB_KEY]: raw });
+    const threw = preserveRescueCopy(raw, makeWrapper('throw'));
+    expect(threw.saved).toBe(false);
+    expect(threw.key).toBeNull();
+    expect(threw.error).toMatch(/could not be verified/);
+    expect(threw.error).toMatch(/read-back blew up/);
+  });
+
+  it('refuses destructive recovery when the rescue slot cannot be read (L-1)', () => {
+    const raw = '{"broken":';
+    const older = '{"previous":"rescue"}';
+    store = memoryStorage({ [CLUB_DB_KEY]: raw, [CLUB_RESCUE_KEY]: older });
+    store.failNextGetKey = CLUB_RESCUE_KEY;
+
+    const reset = recoverToEmptyClubDatabase(raw, store, NOW);
+    expect(reset.ok).toBe(false);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(raw);
+    // The one-shot simulated failure is consumed; the older copy is intact.
+    expect(store.getItem(CLUB_RESCUE_KEY)).toBe(older);
+  });
+
   it('disables destructive recovery when a rescue copy cannot be saved', () => {
     const raw = '{"broken":';
     store = memoryStorage({ [CLUB_DB_KEY]: raw });

@@ -33,6 +33,7 @@ export function retireLegacyLiveSnapshot(storageArg?: StorageLike): { ok: boolea
 /**
  * Before explicitly discarding an unreadable legacy snapshot, preserve its raw
  * text under a rescue key (never overwriting a different rescue copy).
+ * Any read/write failure aborts and returns false, leaving the snapshot intact.
  */
 export function preserveUnreadableLegacyLive(storageArg?: StorageLike): boolean {
   const storage = resolveStorage(storageArg);
@@ -48,11 +49,18 @@ export function preserveUnreadableLegacyLive(storageArg?: StorageLike): boolean 
     } else {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       let suffix = 0;
-      for (;;) {
+      let reserved = false;
+      // Bounded search for a verified-unused slot. A failed read throws out of
+      // this function and aborts; an occupied slot is never reused.
+      for (let attempt = 0; attempt < 100; attempt += 1) {
         key = `${LEGACY_LIVE_RESCUE_KEY}.${stamp}${suffix === 0 ? "" : `-${suffix}`}`;
         suffix += 1;
-        if (storage.getItem(key) === null) break;
+        if (storage.getItem(key) === null) {
+          reserved = true;
+          break;
+        }
       }
+      if (!reserved) return false;
     }
     storage.setItem(key, raw);
     return storage.getItem(key) === raw;

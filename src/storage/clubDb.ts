@@ -102,8 +102,17 @@ export interface RescueCopyResult {
 /**
  * Preserves the exact raw corrupted value under a rescue key. Never overwrites
  * the primary key and never overwrites a different existing rescue copy.
+ *
+ * A candidate key is selected only after a successful read confirms it is
+ * unused. A failed read is never treated as "empty": preservation aborts with
+ * an error and writes nothing, so an earlier rescue copy can never be replaced
+ * because a slot could not be inspected.
  */
-export function preserveRescueCopy(raw: string, storageArg?: StorageLike): RescueCopyResult {
+export function preserveRescueCopy(
+  raw: string,
+  storageArg?: StorageLike,
+  options?: { createCandidateSuffix?: () => string; maxCandidates?: number },
+): RescueCopyResult {
   const storage = resolveStorage(storageArg);
   if (!storage) return { saved: false, key: null, error: "Local storage isn't available in this browser." };
 
@@ -111,29 +120,66 @@ export function preserveRescueCopy(raw: string, storageArg?: StorageLike): Rescu
   if (!base.ok) return { saved: false, key: null, error: base.error };
   if (base.raw === raw) return { saved: true, key: CLUB_RESCUE_KEY };
 
-  let key: string;
+  const maxCandidates = Math.max(1, Math.floor(options?.maxCandidates ?? 10));
+  const makeSuffix =
+    options?.createCandidateSuffix ??
+    (() => {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const token =
+        typeof globalThis.crypto !== "undefined" && "randomUUID" in globalThis.crypto
+          ? globalThis.crypto.randomUUID()
+          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      return `${stamp}-${token}`.replace(/[^A-Za-z0-9.-]/g, "-");
+    });
+
+  let key: string | null = null;
   if (base.raw === null) {
+    // The base read above succeeded and returned null: a verified-unused slot.
     key = CLUB_RESCUE_KEY;
   } else {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    let suffix = 0;
-    for (;;) {
-      key = `${CLUB_RESCUE_KEY}.${stamp}${suffix === 0 ? "" : `-${suffix}`}`;
-      suffix += 1;
-      const existing = safeGet(storage, key);
-      if (!existing.ok || existing.raw === null) break;
+    for (let attempt = 0; attempt < maxCandidates; attempt += 1) {
+      const candidate = `${CLUB_RESCUE_KEY}.${makeSuffix()}`;
+      const existing = safeGet(storage, candidate);
+      if (!existing.ok) {
+        // Unreadable is not empty. Abort before writing anywhere.
+        return {
+          saved: false,
+          key: null,
+          error: `Couldn't check whether rescue slot ${candidate} was free, so nothing was written. ${existing.error}`,
+        };
+      }
+      if (existing.raw === null) {
+        key = candidate;
+        break;
+      }
+      // Occupied by a different rescue copy: try another verified-unused slot.
+    }
+    if (key === null) {
+      return {
+        saved: false,
+        key: null,
+        error: `Couldn't find an unused rescue slot after ${maxCandidates} attempt(s), so no existing rescue copy was overwritten.`,
+      };
     }
   }
 
   try {
     storage.setItem(key, raw);
-    if (storage.getItem(key) !== raw) {
-      return { saved: false, key: null, error: "The rescue copy could not be verified." };
-    }
-    return { saved: true, key };
   } catch (error) {
     return { saved: false, key: null, error: errorText(error) };
   }
+  const readBack = safeGet(storage, key);
+  if (!readBack.ok) {
+    return {
+      saved: false,
+      key: null,
+      error: `The rescue copy at ${key} could not be verified after writing. ${readBack.error}`,
+    };
+  }
+  if (readBack.raw !== raw) {
+    return { saved: false, key: null, error: `The rescue copy at ${key} could not be verified after writing.` };
+  }
+  return { saved: true, key };
 }
 
 // ————— Loading the club database —————
