@@ -20,19 +20,23 @@ import {
   OpenPlayView,
   PlayersView,
   RatingsView,
-  SettingsView,
   TournamentsView,
 } from "./components/ModuleShells";
 import RecoveryScreen from "./components/RecoveryScreen";
 import ResumeMatchBanner from "./components/ResumeMatchBanner";
+import SettingsPage from "./components/settings/SettingsPage";
 import UpdatePrompt from "./components/UpdatePrompt";
+import type { CommandResult } from "./domain/commands/result";
 import type { ClubDatabase } from "./domain/types";
+import { executeClubCommand, type ExecuteOutcome } from "./app/executeCommand";
 import { MODULE_ROUTES, type ModuleRoute, useHashRoute } from "./hooks/useHashRoute";
 import {
   applyClubBackup,
+  CLUB_DB_KEY,
   createClubBackup,
   loadClubState,
   recoverToEmptyClubDatabase,
+  saveClubDatabase,
   summarizeClubBackup,
   validateClubBackup,
   type ClubBackupV2,
@@ -132,11 +136,23 @@ function downloadText(text: string, filename: string, type: string) {
 export default function App() {
   const { route, navigate } = useHashRoute();
 
-  const [initialLoad] = useState<ClubState>(() => toClubState(loadClubState()));
-  const [club, setClub] = useState<ClubState>(initialLoad);
+  const [initial] = useState(() => {
+    const loaded = toClubState(loadClubState());
+    let raw: string | null = null;
+    try {
+      raw = typeof localStorage === "undefined" ? null : localStorage.getItem(CLUB_DB_KEY);
+    } catch {
+      raw = null;
+    }
+    return { loaded, raw };
+  });
+  const [club, setClub] = useState<ClubState>(initial.loaded);
+  // Raw stored value the in-memory database was loaded from. Saves are refused
+  // if another tab changed storage since then.
+  const baselineRawRef = useRef<string | null>(initial.raw);
   const [notice, setNotice] = useState<Notice | null>(() =>
-    initialLoad.kind === "ready" && initialLoad.saveWarning
-      ? { kind: "warning", text: initialLoad.saveWarning }
+    initial.loaded.kind === "ready" && initial.loaded.saveWarning
+      ? { kind: "warning", text: initial.loaded.saveWarning }
       : null,
   );
   const [restoreDialog, setRestoreDialog] = useState<RestoreDialogState>(null);
@@ -176,6 +192,33 @@ export default function App() {
       toastTimers.current.forEach((timer) => window.clearTimeout(timer));
     },
     [],
+  );
+
+  /**
+   * Single command runner (PRD §15.2): a command produces a fully validated
+   * next database, which is persisted with an expected-raw concurrency check
+   * before any in-memory state is published. Failures keep the previous state.
+   */
+  const runCommand = useCallback(
+    <T,>(command: (db: ClubDatabase) => CommandResult<T>): ExecuteOutcome<T> => {
+      if (club.kind !== "ready") {
+        return { status: "invalid", issues: [{ path: "", message: "The club database isn't available." }] };
+      }
+      const { outcome, next } = executeClubCommand(
+        { db: club.db, baselineRaw: baselineRawRef.current },
+        command,
+        (db, expectedRaw) => saveClubDatabase(db, undefined, { expectedRaw }),
+      );
+      if (next) {
+        baselineRawRef.current = next.baselineRaw;
+        setClub((current) =>
+          current.kind === "ready" ? { ...current, db: next.db, persistedSave: true } : current,
+        );
+      }
+      if (outcome.status === "save-failed") toast(outcome.error, "error");
+      return outcome;
+    },
+    [club, toast],
   );
 
   useEffect(() => {
@@ -251,6 +294,7 @@ export default function App() {
       return;
     }
     setClub({ kind: "ready", db: result.db, source: "restored", persistedSave: true });
+    baselineRawRef.current = JSON.stringify(result.db);
     setRestoreDialog(null);
     setNotice({
       kind: "restored",
@@ -276,6 +320,7 @@ export default function App() {
       const result = recoverToEmptyClubDatabase(expectedRaw);
       if (!result.ok || !result.db) return result;
       setClub({ kind: "ready", db: result.db, source: "recovered", persistedSave: true });
+      baselineRawRef.current = JSON.stringify(result.db);
       setNotice({
         kind: "recovered",
         text: `Recovered state: Dinkr is using a new empty club database. The unreadable data was preserved in a rescue copy on this device${
@@ -447,7 +492,13 @@ export default function App() {
         {route === "events" && <EventsView db={db} />}
         {route === "tournaments" && <TournamentsView db={db} />}
         {route === "settings" && (
-          <SettingsView db={db} onExport={exportBackup} onImport={importBackup} persisted={persisted} />
+          <SettingsPage
+            db={db}
+            runCommand={runCommand}
+            onExport={exportBackup}
+            onImport={importBackup}
+            persisted={persisted}
+          />
         )}
         {route === "live" &&
           (activeLegacy ? (

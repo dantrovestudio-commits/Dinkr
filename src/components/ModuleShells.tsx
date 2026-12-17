@@ -5,15 +5,12 @@ import {
   Clock3,
   MapPin,
   Play,
-  Settings as SettingsIcon,
-  ShieldCheck,
   Swords,
   Trophy,
   Users,
 } from "lucide-react";
 import { deriveDashboardOverview, type RatingClassification } from "../domain/overview";
 import type { ClubDatabase } from "../domain/types";
-import BackupControls from "./BackupControls";
 
 function ModuleHeader({
   eyebrow,
@@ -463,101 +460,6 @@ export function TournamentsView({ db }: { db: ClubDatabase }) {
           </ul>
         </section>
       </div>
-    </div>
-  );
-}
-
-// ————— Settings —————
-
-export function SettingsView({
-  db,
-  onExport,
-  onImport,
-  persisted,
-}: {
-  db: ClubDatabase;
-  onExport: () => void;
-  onImport: (file: File) => void;
-  persisted: boolean | null;
-}) {
-  const settings = db.settings;
-  const overview = deriveDashboardOverview(db);
-
-  return (
-    <div className="view-enter">
-      <ModuleHeader
-        eyebrow="Module · Settings"
-        title="Settings"
-        intro="Club configuration, defaults, and data management. Settings editing controls arrive in later phases; values shown here are the stored configuration on this device."
-      >
-        <span className="chip lime"><SettingsIcon size={13} /> Schema v{db.schemaVersion}</span>
-        <span className="chip"><ShieldCheck size={13} /> Local-first</span>
-      </ModuleHeader>
-
-      <div className="module-grid">
-        <section className="card card-pad" aria-label="Club details">
-          <div className="eyebrow">Club</div>
-          <h2 className="display card-title">Club details &amp; facilities</h2>
-          <dl className="kv-list">
-            <div><dt>Club name</dt><dd>{settings.clubName.trim() || "Not set"}</dd></div>
-            <div><dt>Club details</dt><dd>{settings.clubDetails.trim() || "Not set"}</dd></div>
-            <div><dt>Venues</dt><dd>{overview.venues} stored</dd></div>
-            <div><dt>Courts</dt><dd>{overview.courts} stored</dd></div>
-            <div><dt>Last settings update</dt><dd>{formatTimestamp(settings.updatedAt)}</dd></div>
-          </dl>
-          <p className="muted module-note">
-            Venue, court, club detail, and division editing controls are not implemented in Phase 1.
-          </p>
-        </section>
-
-        <section className="card card-pad" aria-label="Defaults">
-          <div className="eyebrow">Defaults &amp; rules</div>
-          <h2 className="display card-title">Ratings, scoring &amp; Open Play</h2>
-          <dl className="kv-list">
-            <div><dt>Default starting rating</dt><dd>{settings.defaultStartingRating.toFixed(2)}</dd></div>
-            <div><dt>Minimum permitted rating</dt><dd>{settings.minimumRating.toFixed(2)}</dd></div>
-            <div><dt>Open Play default format</dt><dd>{settings.openPlayDefaults.format === "doubles" ? "Doubles" : "Singles"}</dd></div>
-            <div><dt>Max games per player</dt><dd>{settings.openPlayDefaults.maxGamesPerPlayer === null ? "Not set" : settings.openPlayDefaults.maxGamesPerPlayer}</dd></div>
-            <div><dt>Scoring mode</dt><dd>Traditional side-out (fixed)</dd></div>
-            <div><dt>Target score</dt><dd>{settings.scoringDefaults.targetScore === null ? "Not configured — §18.3" : settings.scoringDefaults.targetScore}</dd></div>
-            <div><dt>Win by two</dt><dd>{settings.scoringDefaults.winByTwo === null ? "Not configured — §18.3" : settings.scoringDefaults.winByTwo ? "Yes" : "No"}</dd></div>
-            <div><dt>Best of</dt><dd>{settings.scoringDefaults.bestOf === null ? "Not configured — §18.3" : settings.scoringDefaults.bestOf}</dd></div>
-            <div><dt>Rating formula</dt><dd>Pending owner approval — §18.1</dd></div>
-          </dl>
-          <p className="muted module-note">
-            Rating parameters are stored but inert. No rating formula, matchmaking rule, or unapproved scoring default is active in this build.
-          </p>
-        </section>
-
-        <section className="card card-pad" aria-label="Divisions">
-          <div className="eyebrow">Divisions</div>
-          <h2 className="display card-title">Club divisions</h2>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Order</th>
-                  <th scope="col">Name</th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="num">Players</th>
-                </tr>
-              </thead>
-              <tbody>
-                {overview.divisionDistribution.map((division, index) => (
-                  <tr key={division.id}>
-                    <td>{index + 1}</td>
-                    <td>{division.name}</td>
-                    <td>{division.active ? "Active" : "Inactive"}</td>
-                    <td className="num">{division.playerCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <BackupControls onExport={onExport} onImport={onImport} persisted={persisted} />
     </div>
   );
 }
