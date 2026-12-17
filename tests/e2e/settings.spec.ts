@@ -232,4 +232,27 @@ test.describe('M1 club configuration', () => {
       BEGINNER_ID,
     ]);
   });
+
+  test('disabled division navigation is visually distinct and non-interactive', async ({ page }) => {
+    await page.goto('./#/settings');
+    const divisions = divisionsCard(page);
+    const up = divisions.getByRole('button', { name: 'Move Beginner up' });
+    const down = divisions.getByRole('button', { name: 'Move Beginner down' });
+
+    await expect(up).toBeDisabled();
+    await expect(down).toBeEnabled();
+    expect(await up.evaluate((el) => getComputedStyle(el).opacity)).toBe('0.45');
+    expect(await down.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+    expect(await up.evaluate((el) => getComputedStyle(el).cursor)).toBe('not-allowed');
+
+    // Hover must not apply the interactive lift to a disabled control.
+    await up.hover({ force: true });
+    expect(await up.evaluate((el) => getComputedStyle(el).transform)).toBe('none');
+
+    // Forced pointer input cannot reorder, while the enabled control still works.
+    await up.click({ force: true });
+    await expect(divisions.locator('tbody tr td:nth-child(2)').first()).toHaveText('Beginner');
+    await down.click();
+    await expect(divisions.locator('tbody tr td:nth-child(2)').first()).toHaveText('Advanced Beginner');
+  });
 });

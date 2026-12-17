@@ -171,6 +171,41 @@ describe('settings commands (M1)', () => {
     expect(updateCourt(moved.db, { courtId: moved.db.courts[0].id, venueId: 'missing', name: 'X' }, ctx()).ok).toBe(false);
   });
 
+  it('reactivates divisions, venues and courts without changing identity or references', () => {
+    const base = createEmptyClubDatabase(NOW);
+    base.players = [player('p1', base.settings.divisions[0].id)];
+    const divisionId = base.settings.divisions[0].id;
+
+    const divisionOff = ok(setDivisionActive(base, { divisionId, active: false }, ctx()));
+    const divisionOn = ok(setDivisionActive(divisionOff.db, { divisionId, active: true }, ctx()));
+    expect(divisionOn.db.settings.divisions).toHaveLength(6);
+    expect(divisionOn.db.settings.divisions[0].id).toBe(divisionId);
+    expect(divisionOn.db.settings.divisions[0].active).toBe(true);
+    expect(divisionOn.db.players[0].divisionId).toBe(divisionId);
+    expect(validateClubDatabase(divisionOn.db)).toEqual([]);
+
+    const venue = ok(addVenue(divisionOn.db, { name: 'Riverside', address: '', notes: '' }, ctx()));
+    const venueId = venue.db.venues[0].id;
+    const court = ok(addCourt(venue.db, { venueId, name: 'Court 1' }, ctx()));
+    const courtId = court.db.courts[0].id;
+
+    const venueOff = ok(setVenueActive(court.db, { venueId, active: false }, ctx()));
+    const venueOn = ok(setVenueActive(venueOff.db, { venueId, active: true }, ctx()));
+    expect(venueOn.db.venues).toHaveLength(1);
+    expect(venueOn.db.venues[0].id).toBe(venueId);
+    expect(venueOn.db.venues[0].active).toBe(true);
+    expect(venueOn.db.courts[0].venueId).toBe(venueId);
+    expect(venueOn.db.settings.venueIds).toEqual([venueId]);
+
+    const courtOff = ok(setCourtActive(venueOn.db, { courtId, active: false }, ctx()));
+    const courtOn = ok(setCourtActive(courtOff.db, { courtId, active: true }, ctx()));
+    expect(courtOn.db.courts).toHaveLength(1);
+    expect(courtOn.db.courts[0].id).toBe(courtId);
+    expect(courtOn.db.courts[0].active).toBe(true);
+    expect(courtOn.db.settings.courtIds).toEqual([courtId]);
+    expect(validateClubDatabase(courtOn.db)).toEqual([]);
+  });
+
   it('appends audit entries in the same command result', () => {
     const base = createEmptyClubDatabase(NOW);
     const result = ok(addDivision(base, { name: 'Competitive' }, ctx()));

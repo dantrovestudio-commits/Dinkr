@@ -26,9 +26,10 @@ import RecoveryScreen from "./components/RecoveryScreen";
 import ResumeMatchBanner from "./components/ResumeMatchBanner";
 import SettingsPage from "./components/settings/SettingsPage";
 import UpdatePrompt from "./components/UpdatePrompt";
+import { CommandState } from "./app/commandState";
 import type { CommandResult } from "./domain/commands/result";
 import type { ClubDatabase } from "./domain/types";
-import { executeClubCommand, type ExecuteOutcome } from "./app/executeCommand";
+import type { ExecuteOutcome } from "./app/executeCommand";
 import { MODULE_ROUTES, type ModuleRoute, useHashRoute } from "./hooks/useHashRoute";
 import {
   applyClubBackup,
@@ -147,9 +148,14 @@ export default function App() {
     return { loaded, raw };
   });
   const [club, setClub] = useState<ClubState>(initial.loaded);
-  // Raw stored value the in-memory database was loaded from. Saves are refused
-  // if another tab changed storage since then.
-  const baselineRawRef = useRef<string | null>(initial.raw);
+  // Single authoritative command state: database and expected-raw baseline move
+  // together, so stale callbacks can never mix an old database with a new baseline.
+  const [commandState] = useState(
+    () =>
+      new CommandState(
+        initial.loaded.kind === "ready" ? { db: initial.loaded.db, baselineRaw: initial.raw } : null,
+      ),
+  );
   const [notice, setNotice] = useState<Notice | null>(() =>
     initial.loaded.kind === "ready" && initial.loaded.saveWarning
       ? { kind: "warning", text: initial.loaded.saveWarning }
@@ -201,24 +207,23 @@ export default function App() {
    */
   const runCommand = useCallback(
     <T,>(command: (db: ClubDatabase) => CommandResult<T>): ExecuteOutcome<T> => {
-      if (club.kind !== "ready") {
-        return { status: "invalid", issues: [{ path: "", message: "The club database isn't available." }] };
-      }
-      const { outcome, next } = executeClubCommand(
-        { db: club.db, baselineRaw: baselineRawRef.current },
-        command,
-        (db, expectedRaw) => saveClubDatabase(db, undefined, { expectedRaw }),
+      const outcome = commandState.run(command, (db, expectedRaw) =>
+        saveClubDatabase(db, undefined, { expectedRaw }),
       );
-      if (next) {
-        baselineRawRef.current = next.baselineRaw;
-        setClub((current) =>
-          current.kind === "ready" ? { ...current, db: next.db, persistedSave: true } : current,
-        );
+      if (outcome.status === "saved") {
+        const current = commandState.current();
+        if (current) {
+          setClub((clubState) =>
+            clubState.kind === "ready"
+              ? { ...clubState, db: current.db, persistedSave: true }
+              : clubState,
+          );
+        }
       }
       if (outcome.status === "save-failed") toast(outcome.error, "error");
       return outcome;
     },
-    [club, toast],
+    [commandState, toast],
   );
 
   useEffect(() => {
@@ -293,8 +298,8 @@ export default function App() {
       setRestoreDialog({ kind: "error", message: result.error ?? "The restore failed. Nothing was changed." });
       return;
     }
+    commandState.reset({ db: result.db, baselineRaw: JSON.stringify(result.db) });
     setClub({ kind: "ready", db: result.db, source: "restored", persistedSave: true });
-    baselineRawRef.current = JSON.stringify(result.db);
     setRestoreDialog(null);
     setNotice({
       kind: "restored",
@@ -303,7 +308,7 @@ export default function App() {
       }. A safety copy of the previous database was verified on this device before the replacement.`,
     });
     toast("Backup restored");
-  }, [restoreDialog, toast]);
+  }, [restoreDialog, commandState, toast]);
 
   // ————— Corruption recovery —————
 
@@ -319,8 +324,8 @@ export default function App() {
     (expectedRaw: string): RecoveryResult => {
       const result = recoverToEmptyClubDatabase(expectedRaw);
       if (!result.ok || !result.db) return result;
+      commandState.reset({ db: result.db, baselineRaw: JSON.stringify(result.db) });
       setClub({ kind: "ready", db: result.db, source: "recovered", persistedSave: true });
-      baselineRawRef.current = JSON.stringify(result.db);
       setNotice({
         kind: "recovered",
         text: `Recovered state: Dinkr is using a new empty club database. The unreadable data was preserved in a rescue copy on this device${
@@ -330,7 +335,7 @@ export default function App() {
       toast("Recovered with a new empty club database");
       return result;
     },
-    [toast],
+    [commandState, toast],
   );
 
   // ————— Transitional legacy live match —————
