@@ -7,9 +7,8 @@ import {
   Play,
   Swords,
   Trophy,
-  Users,
 } from "lucide-react";
-import { deriveDashboardOverview, type RatingClassification } from "../domain/overview";
+import { deriveDashboardOverview } from "../domain/overview";
 import type { ClubDatabase } from "../domain/types";
 
 function ModuleHeader({
@@ -60,95 +59,8 @@ function formatTimestamp(iso: string | null): string {
   return parsed.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-function classificationLabel(count: number): RatingClassification {
-  if (count >= 20) return "Established";
-  if (count >= 9) return "Developing";
-  return "Provisional";
-}
-
 function statusChip(status: string) {
   return <span className="chip">{status.replace(/-/g, " ")}</span>;
-}
-
-// ————— Players —————
-
-export function PlayersView({ db }: { db: ClubDatabase }) {
-  const overview = deriveDashboardOverview(db);
-  const divisionById = new Map(db.settings.divisions.map((d) => [d.id, d]));
-
-  return (
-    <div className="view-enter">
-      <ModuleHeader
-        eyebrow="Module · Players"
-        title="Players"
-        intro="The club directory, divisions, status, and derived player summaries. Player management arrives in Phase 2; everything shown here is read from the club database on this device."
-      >
-        <span className="chip lime"><Users size={13} /> {overview.registeredPlayers} stored</span>
-        <span className="chip">{overview.activePlayers} active</span>
-        <span className="chip">{overview.inactivePlayers} inactive</span>
-      </ModuleHeader>
-
-      <div className="module-grid">
-        <section className="card card-pad" aria-label="Player directory">
-          <div className="eyebrow">Directory</div>
-          <h2 className="display card-title">Stored players</h2>
-          {db.players.length === 0 ? (
-            <EmptyState
-              icon={<Users size={18} />}
-              title="No players stored yet"
-              text="The club database starts empty. Adding players, editing profiles, deactivating players, and viewing full profiles and histories arrive in Phase 2."
-            />
-          ) : (
-            <div className="list-stack">
-              {db.players.map((player) => {
-                const eligible = overview.ratingOverview.eligibleMatchCounts[player.id] ?? 0;
-                return (
-                  <div className="list-row static" key={player.id}>
-                    <span className="list-main">
-                      <b>{player.fullName}</b>
-                      <span className="muted">
-                        {divisionById.get(player.divisionId)?.name ?? "Unknown division"} · Rating {player.rating.toFixed(2)} ·{" "}
-                        {classificationLabel(eligible)} ({eligible} eligible match{eligible === 1 ? "" : "es"})
-                      </span>
-                    </span>
-                    <span className="chip">{player.status === "active" ? "Active" : "Inactive"}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <section className="card card-pad" aria-label="Division distribution">
-          <div className="eyebrow">Divisions</div>
-          <h2 className="display card-title">Default club divisions</h2>
-          <p className="muted module-note">
-            The six default divisions are club configuration, not demo records. Division management in Settings arrives in a later phase.
-          </p>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Division</th>
-                  <th scope="col">Status</th>
-                  <th scope="col" className="num">Players</th>
-                </tr>
-              </thead>
-              <tbody>
-                {overview.divisionDistribution.map((division) => (
-                  <tr key={division.id}>
-                    <td>{division.name}</td>
-                    <td>{division.active ? "Active" : "Inactive"}</td>
-                    <td className="num">{division.playerCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-    </div>
-  );
 }
 
 // ————— Open Play —————

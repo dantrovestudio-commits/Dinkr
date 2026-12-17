@@ -1,12 +1,11 @@
 import {
   commandFailed,
   commandIssue,
-  commandSucceeded,
   type CommandContext,
   type CommandResult,
 } from "./result";
-import type { ActivityLog, ClubDatabase, Court, Division, ID, Venue } from "../types";
-import { validateClubDatabase } from "../validation";
+import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
+import type { ClubDatabase, Court, Division, ID, Venue } from "../types";
 
 /**
  * Club configuration commands (PRD §4.3, §12, §13.2).
@@ -15,38 +14,6 @@ import { validateClubDatabase } from "../validation";
  * issues. Permanent deletion is intentionally not implemented: divisions,
  * venues and courts are deactivated so existing references stay valid.
  */
-
-function audit(
-  ctx: CommandContext,
-  action: string,
-  entityType: ActivityLog["entityType"],
-  entityId: ID | null,
-  summary: string,
-): ActivityLog {
-  return {
-    id: ctx.createId(),
-    timestamp: ctx.now,
-    action,
-    entityType,
-    entityId,
-    summary,
-    beforeRef: null,
-    afterRef: null,
-  };
-}
-
-function commit<T>(next: ClubDatabase, value: T, activity: ActivityLog[]): CommandResult<T> {
-  // Audit entries are part of the same document transaction, never a side effect.
-  const withAudit: ClubDatabase =
-    activity.length > 0 ? { ...next, activityLog: [...next.activityLog, ...activity] } : next;
-  const issues = validateClubDatabase(withAudit);
-  if (issues.length > 0) return commandFailed(issues);
-  return commandSucceeded(withAudit, value, activity);
-}
-
-function unchanged<T>(db: ClubDatabase, value: T): CommandResult<T> {
-  return commandSucceeded(db, value);
-}
 
 function withSettings(db: ClubDatabase, patch: Partial<ClubDatabase["settings"]>, now: string): ClubDatabase {
   return { ...db, settings: { ...db.settings, ...patch, updatedAt: now } };

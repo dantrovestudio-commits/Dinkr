@@ -17,7 +17,8 @@ import { setCourtActive, setDivisionActive, setDivisionOrder, setVenueActive } f
 import type { ClubDatabase, Court, Division, Venue } from "../../domain/types";
 import { createCommandContext } from "../../app/commandContext";
 import BackupControls from "../BackupControls";
-import SettingsDialogs, { type ConfigEditor, type RunCommand } from "./SettingsDialogs";
+import SettingsDialogs, { type ConfigEditor } from "./SettingsDialogs";
+import type { RunCommand } from "../../app/executeCommand";
 
 function Issues({ issues }: { issues: CommandIssue[] }) {
   if (issues.length === 0) return null;

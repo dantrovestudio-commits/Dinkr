@@ -18,10 +18,10 @@ import LiveSession from "./components/LiveSession";
 import {
   EventsView,
   OpenPlayView,
-  PlayersView,
   RatingsView,
   TournamentsView,
 } from "./components/ModuleShells";
+import PlayersPage from "./components/players/PlayersPage";
 import RecoveryScreen from "./components/RecoveryScreen";
 import ResumeMatchBanner from "./components/ResumeMatchBanner";
 import SettingsPage from "./components/settings/SettingsPage";
@@ -491,7 +491,7 @@ export default function App() {
 
       <main id="main-content">
         {route === "dashboard" && <Dashboard db={db} navigate={navigate} dataState={dataState} />}
-        {route === "players" && <PlayersView db={db} />}
+        {route === "players" && <PlayersPage db={db} runCommand={runCommand} />}
         {route === "open-play" && <OpenPlayView db={db} />}
         {route === "ratings" && <RatingsView db={db} />}
         {route === "events" && <EventsView db={db} />}

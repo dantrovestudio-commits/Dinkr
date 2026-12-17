@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import type { ExecuteOutcome } from "../../app/executeCommand";
+import type { ExecuteOutcome, RunCommand } from "../../app/executeCommand";
 import { createCommandContext } from "../../app/commandContext";
-import type { CommandIssue, CommandResult } from "../../domain/commands/result";
+import type { CommandIssue } from "../../domain/commands/result";
 import {
   addCourt,
   addDivision,
@@ -13,10 +13,6 @@ import {
 } from "../../domain/commands/settings";
 import type { ClubDatabase, Court, Division, Venue } from "../../domain/types";
 import Dialog from "../Dialog";
-
-export type RunCommand = <T>(
-  command: (db: ClubDatabase) => CommandResult<T>,
-) => ExecuteOutcome<T>;
 
 export type ConfigEditor =
   | { kind: "club-details" }

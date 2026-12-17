@@ -22,6 +22,11 @@ export type ExecuteOutcome<T> =
 
 export type PersistClubDatabase = (db: ClubDatabase, expectedRaw: string | null) => SaveClubResult;
 
+/** UI-facing command dispatcher provided by the app's single command runner. */
+export type RunCommand = <T>(
+  command: (db: ClubDatabase) => CommandResult<T>,
+) => ExecuteOutcome<T>;
+
 export interface ExecuteResult<T> {
   outcome: ExecuteOutcome<T>;
   /** Present only when the database was persisted successfully. */

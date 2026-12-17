@@ -135,7 +135,7 @@ describe('rating ledger reversals (L-3)', () => {
 
   it('accepts a valid reversal of an initial assessment with matching null match', () => {
     const db = dbWithRatingApps([
-      ratingApp({ id: 'a0', kind: 'initial-assessment', matchId: null }),
+      ratingApp({ id: 'a0', kind: 'initial-assessment', matchId: null, ratingBefore: 2.6, delta: 0, ratingAfter: 2.6 }),
       ratingApp({ id: 'a1', kind: 'reversal', reversalReference: 'a0', matchId: null, ratingBefore: 2.6, delta: -0.1, ratingAfter: 2.5 }),
     ]);
     expect(validateClubDatabase(db)).toEqual([]);

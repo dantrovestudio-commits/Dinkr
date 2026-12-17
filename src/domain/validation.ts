@@ -601,6 +601,13 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
     if (!divisionIds.has(p.divisionId)) {
       issues.push({ path: `players[${i}].divisionId`, message: `unknown division "${p.divisionId}".` });
     }
+    const maximumRating = settings.ratingParameters.maximumRating;
+    if (p.rating < settings.minimumRating) {
+      issues.push({ path: `players[${i}].rating`, message: `rating must be at least ${settings.minimumRating}.` });
+    }
+    if (maximumRating !== null && p.rating > maximumRating) {
+      issues.push({ path: `players[${i}].rating`, message: `rating must not exceed ${maximumRating}.` });
+    }
   });
 
   db.courts.forEach((c, i) => {
@@ -806,6 +813,15 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
     }
     if (a.kind === "initial-assessment" && a.matchId !== null) {
       issues.push({ path: `ratingApplications[${i}].matchId`, message: "an initial assessment must not reference a match." });
+    }
+    if (a.kind === "initial-assessment") {
+      // Approved M2 semantics: a baseline snapshot, never a rating change.
+      if (a.delta !== 0) {
+        issues.push({ path: `ratingApplications[${i}].delta`, message: "an initial assessment is a baseline and must have a zero delta." });
+      }
+      if (a.ratingBefore !== a.ratingAfter) {
+        issues.push({ path: `ratingApplications[${i}].ratingAfter`, message: "an initial assessment must keep the same rating before and after." });
+      }
     }
     if ((a.kind === "match" || a.kind === "replay") && a.matchId === null) {
       issues.push({ path: `ratingApplications[${i}].matchId`, message: `${a.kind} application requires a match.` });
