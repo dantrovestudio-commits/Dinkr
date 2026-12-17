@@ -104,6 +104,30 @@ export function addMatch(
   return match;
 }
 
+export function addBaseline(
+  db: ClubDatabase,
+  playerId: string,
+  rating = 2.5,
+  timestamp = FIXTURE_NOW,
+): RatingApplication {
+  const application: RatingApplication = {
+    id: `baseline-${playerId}-${db.ratingApplications.length}`,
+    matchId: null,
+    playerId,
+    ratingBefore: rating,
+    delta: 0,
+    ratingAfter: rating,
+    parameterVersion: null,
+    formulaVersion: null,
+    timestamp,
+    reversalReference: null,
+    kind: 'initial-assessment',
+    reason: 'test baseline',
+  };
+  db.ratingApplications.push(application);
+  return application;
+}
+
 export function addMatchApplication(
   db: ClubDatabase,
   matchId: string,

@@ -39,8 +39,31 @@ const ROUTE_BY_PATH = new Map<string, AppRoute>(
   (Object.entries(ROUTE_PATHS) as [AppRoute, string][]).map(([route, path]) => [path.toLowerCase(), route]),
 );
 
-export function hashForRoute(route: AppRoute): string {
-  return `#${ROUTE_PATHS[route]}`;
+export type RouteParams = Record<string, string>;
+
+export function hashForRoute(route: AppRoute, params?: RouteParams): string {
+  const query =
+    params && Object.keys(params).length > 0 ? `?${new URLSearchParams(params).toString()}` : "";
+  return `#${ROUTE_PATHS[route]}${query}`;
+}
+
+/** Parses `?player=<id>` style parameters from a hash URL. */
+export function parseHashParams(hash: string): RouteParams {
+  const queryIndex = hash.indexOf("?");
+  if (queryIndex < 0) return {};
+  const params: RouteParams = {};
+  for (const part of hash.slice(queryIndex + 1).split("&")) {
+    if (!part) continue;
+    const equals = part.indexOf("=");
+    const key = equals < 0 ? part : part.slice(0, equals);
+    const value = equals < 0 ? "" : part.slice(equals + 1);
+    try {
+      params[decodeURIComponent(key)] = decodeURIComponent(value);
+    } catch {
+      // Ignore a malformed pair; the route itself is still valid.
+    }
+  }
+  return params;
 }
 
 /** Parses `#/players` (and harmless variants) into a known route, or null. */
@@ -58,38 +81,50 @@ export function parseHash(hash: string): AppRoute | null {
  * without server rewrites, survive reloads, and create normal back/forward
  * history entries.
  */
-export function useHashRoute(): { route: AppRoute; navigate: (route: AppRoute) => void } {
+export function useHashRoute(): {
+  route: AppRoute;
+  params: RouteParams;
+  navigate: (route: AppRoute, params?: RouteParams) => void;
+} {
   const [route, setRoute] = useState<AppRoute>(() => {
     if (typeof window === "undefined") return "dashboard";
     return parseHash(window.location.hash) ?? "dashboard";
   });
+  const [params, setParams] = useState<RouteParams>(() => {
+    if (typeof window === "undefined") return {};
+    return parseHashParams(window.location.hash);
+  });
 
   useEffect(() => {
     const sync = () => {
-      const parsed = parseHash(window.location.hash);
+      const hash = window.location.hash;
+      const parsed = parseHash(hash);
       if (parsed) {
         setRoute(parsed);
+        setParams(parseHashParams(hash));
         return;
       }
       const fallback = hashForRoute("dashboard");
-      if (window.location.hash !== fallback) {
+      if (hash !== fallback) {
         window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${fallback}`);
       }
       setRoute("dashboard");
+      setParams({});
     };
     sync();
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
 
-  const navigate = useCallback((next: AppRoute) => {
-    const nextHash = hashForRoute(next);
+  const navigate = useCallback((next: AppRoute, nextParams?: RouteParams) => {
+    const nextHash = hashForRoute(next, nextParams);
     if (window.location.hash === nextHash) {
       setRoute(next);
+      setParams(nextParams ?? {});
       return;
     }
     window.location.hash = nextHash;
   }, []);
 
-  return { route, navigate };
+  return { route, params, navigate };
 }

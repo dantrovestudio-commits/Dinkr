@@ -13,16 +13,18 @@ type Sort = "name" | "rating-desc" | "rating-asc" | "newest";
 export default function PlayersPage({
   db,
   runCommand,
+  initialPlayerId = null,
 }: {
   db: ClubDatabase;
   runCommand: RunCommand;
+  initialPlayerId?: string | null;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [divisionFilter, setDivisionFilter] = useState("all");
   const [sort, setSort] = useState<Sort>("name");
   const [form, setForm] = useState<{ player: Player | null } | null>(null);
-  const [profileId, setProfileId] = useState<string | null>(null);
+  const [profileId, setProfileId] = useState<string | null>(initialPlayerId);
   const [assessId, setAssessId] = useState<string | null>(null);
 
   const overview = deriveDashboardOverview(db);

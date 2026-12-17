@@ -4,7 +4,6 @@ import {
   ArrowRight,
   CalendarDays,
   ChevronRight,
-  Clock3,
   MapPin,
   Play,
   Settings,
@@ -17,9 +16,9 @@ import {
   Zap,
 } from "lucide-react";
 import heroPhoto from "../assets/hero-court.jpg";
-import { deriveDashboardOverview } from "../domain/overview";
-import type { ClubDatabase, Event, Match, OpenPlaySession } from "../domain/types";
-import type { ModuleRoute } from "../hooks/useHashRoute";
+import { deriveClubDashboard } from "../domain/projections/dashboard";
+import type { ClubDatabase } from "../domain/types";
+import type { ModuleRoute, RouteParams } from "../hooks/useHashRoute";
 import { Avatar } from "./ui";
 
 /**
@@ -35,52 +34,11 @@ export interface DerivedStats {
   losses: number;
 }
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-
-function parseLocalDate(date: string): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!match) return null;
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-}
-
-function eventDateParts(date: string): { day: string; month: string; weekday: string } {
-  const parsed = parseLocalDate(date);
-  if (!parsed) return { day: "–", month: "", weekday: "" };
-  return {
-    day: String(parsed.getDate()),
-    month: MONTHS[parsed.getMonth()] ?? "",
-    weekday: WEEKDAYS[parsed.getDay()] ?? "",
-  };
-}
-
-function formatLocalDate(date: string): string {
-  const parsed = parseLocalDate(date);
-  if (!parsed) return date;
-  return parsed.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-}
-
 function formatTimestamp(iso: string | null): string {
   if (!iso) return "";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-function sideName(match: Match, side: "A" | "B"): string {
-  const names = match.sides[side].players.map((player) => player.name.trim()).filter(Boolean);
-  if (names.length > 0) return names.join(" & ");
-  const label = match.sides[side].label.trim();
-  return label || `Side ${side}`;
-}
-
-function gamesSummary(match: Match): string {
-  if (match.games.length === 0) return "No games recorded";
-  return match.games
-    .slice()
-    .sort((a, b) => a.gameNumber - b.gameNumber)
-    .map((game) => `${game.scoreA}–${game.scoreB}`)
-    .join(", ");
 }
 
 function EmptyBlock({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
@@ -97,38 +55,39 @@ function EmptyBlock({ icon, title, text }: { icon: ReactNode; title: string; tex
 
 export type DashboardDataState = "new" | "stored" | "restored" | "recovered";
 
+const CLASSIFICATION_BANDS = [
+  { label: "Provisional", range: "0–8 eligible matches" },
+  { label: "Developing", range: "9–19 eligible matches" },
+  { label: "Established", range: "20+ eligible matches" },
+] as const;
+
 export default function Dashboard({
   db,
   navigate,
   dataState = "stored",
 }: {
   db: ClubDatabase;
-  navigate: (route: ModuleRoute) => void;
+  navigate: (route: ModuleRoute, params?: RouteParams) => void;
   dataState?: DashboardDataState;
 }) {
-  const overview = useMemo(() => deriveDashboardOverview(db), [db]);
-  const nextSession = overview.sessions[0] ?? null;
+  const dashboard = useMemo(() => deriveClubDashboard(db), [db]);
+  const { overview, orderedDivisions, recentPlayers, unassessedPlayers, recentActivity } = dashboard;
   const [greeting] = useState(() => {
     const hour = new Date().getHours();
     return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   });
-  const clubName = db.settings.clubName.trim();
-
-  const venueName = (venueId: string | null): string => {
-    if (!venueId) return "Venue not assigned";
-    return db.venues.find((venue) => venue.id === venueId)?.name ?? "Venue not assigned";
-  };
-
-  const sessionVenue = (session: OpenPlaySession): string => venueName(session.venueId);
-  const eventVenue = (event: Event): string => venueName(event.venueId);
-
+  const clubName = dashboard.clubName.trim();
   const rating = overview.ratingOverview;
+  const assessedPlayers = overview.registeredPlayers - unassessedPlayers.length;
+
   const isEmptyClub =
     overview.registeredPlayers === 0 &&
     overview.completedMatches === 0 &&
     overview.eventsTotal === 0 &&
     overview.tournamentsTotal === 0 &&
-    overview.sessions.length === 0;
+    overview.sessions.length === 0 &&
+    overview.venues === 0 &&
+    overview.courts === 0;
   const stateChip =
     dataState === "recovered"
       ? "Recovered · empty club database"
@@ -143,10 +102,10 @@ export default function Dashboard({
     dataState === "recovered"
       ? "This new empty club database was created during recovery. The unreadable data was preserved in a rescue copy on this device first."
       : dataState === "restored"
-        ? "Showing the records restored from your backup file. Every metric on this screen is derived from the canonical records stored on this device."
+        ? "Showing the records restored from your backup file. Every number on this screen is derived from the canonical records stored on this device."
         : isEmptyClub
-          ? "No demo players, matches, events or ratings are pre-filled. Add real records as each module becomes available — everything on this screen is derived from what is stored on this device."
-          : "Every metric on this screen is derived from the canonical records stored on this device. Nothing is pre-filled or estimated.";
+          ? "No demo players, matches, events or ratings are pre-filled. Register your first player or configure your club in Settings — every number here is derived from what is stored on this device."
+          : "Every number on this screen is derived from the club records stored on this device. Nothing is pre-filled or estimated.";
 
   const modules: Array<{
     id: ModuleRoute;
@@ -159,7 +118,7 @@ export default function Dashboard({
     {
       id: "players",
       title: "Players",
-      text: `${overview.registeredPlayers} stored · club directory and divisions`,
+      text: `${overview.registeredPlayers} registered · ${overview.activePlayers} active`,
       icon: <Users size={19} />,
       background: "var(--lime)",
       color: "var(--ink)",
@@ -199,7 +158,7 @@ export default function Dashboard({
     {
       id: "settings",
       title: "Settings",
-      text: "Club configuration, default divisions and backups",
+      text: "Club details, divisions, facilities and backups",
       icon: <Settings size={19} />,
       background: "var(--paper-2)",
       color: "var(--ink-soft)",
@@ -208,7 +167,7 @@ export default function Dashboard({
 
   return (
     <div className="view-enter">
-      {/* ——— Hero + next session ——— */}
+      {/* ——— Hero + club record ——— */}
       <div className="hero">
         <section className="hero-main" aria-label="Club overview">
           <svg className="hero-court-lines" width="340" height="260" viewBox="0 0 340 260" fill="none" aria-hidden>
@@ -235,21 +194,21 @@ export default function Dashboard({
               <button
                 className="btn lg"
                 style={{ background: "rgba(255,255,255,.12)", color: "#fff", borderColor: "rgba(255,255,255,.2)" }}
-                onClick={() => navigate("open-play")}
+                onClick={() => navigate("settings")}
               >
-                <Play size={17} /> Open Play
+                <Settings size={17} /> Club settings
               </button>
             </div>
           </div>
           <div className="hero-meta">
             <div className="hm"><b>{overview.registeredPlayers}</b><span>Registered players</span></div>
             <div className="hm"><b>{overview.activePlayers}</b><span>Active players</span></div>
-            <div className="hm"><b>{overview.completedMatches}</b><span>Completed matches</span></div>
-            <div className="hm"><b>{overview.upcomingEvents}</b><span>Upcoming events</span></div>
+            <div className="hm"><b>{dashboard.activeDivisionCount}</b><span>Active divisions</span></div>
+            <div className="hm"><b>{overview.courts}</b><span>Courts stored</span></div>
           </div>
         </section>
 
-        <section className="card next-card" aria-label="Next Open Play session">
+        <section className="card next-card" aria-label="Club details">
           <div className="next-photo">
             <img
               src={heroPhoto}
@@ -257,42 +216,22 @@ export default function Dashboard({
               loading="lazy"
               onError={(event) => { (event.target as HTMLImageElement).style.display = "none"; }}
             />
-            <span className="chip lime next-photo-chip"><CalendarDays size={12} /> Open Play</span>
+            <span className="chip lime next-photo-chip"><ShieldCheck size={12} /> Club record</span>
           </div>
           <div className="next-body">
-            {nextSession ? (
-              <>
-                <div className="spread" style={{ alignItems: "flex-start" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="eyebrow">Next Open Play session</div>
-                    <h3 className="display next-title">{nextSession.name}</h3>
-                  </div>
-                  <span className="chip">{nextSession.status === "active" ? "Active" : "Planned"}</span>
-                </div>
-                <div className="event-meta" style={{ marginTop: 0 }}>
-                  <span><Clock3 size={14} /> {formatLocalDate(nextSession.date)} · {nextSession.startTime}{nextSession.endTime ? `–${nextSession.endTime}` : ""}</span>
-                  <span><MapPin size={14} /> {sessionVenue(nextSession)}</span>
-                  <span><Users size={14} /> {nextSession.format === "doubles" ? "Doubles" : "Singles"}</span>
-                </div>
-                <button className="btn btn-ink sm next-action" onClick={() => navigate("open-play")}>
-                  Open Open Play <ArrowRight size={14} />
-                </button>
-              </>
-            ) : (
-              <>
-                <div>
-                  <div className="eyebrow">Next session</div>
-                  <h3 className="display next-title">Nothing scheduled yet</h3>
-                </div>
-                <p className="muted next-empty-text">
-                  No sessions are pre-filled. Planned and active Open Play sessions will appear here once session
-                  creation is available.
-                </p>
-                <button className="btn btn-ink sm next-action" onClick={() => navigate("open-play")}>
-                  Open Open Play <ArrowRight size={14} />
-                </button>
-              </>
-            )}
+            <div className="eyebrow">Club on this device</div>
+            <h3 className="display next-title">{clubName || "Your club"}</h3>
+            <p className="muted next-empty-text">
+              {dashboard.clubDetails.trim() || "No club details set yet. Add a club name and description in Settings."}
+            </p>
+            <div className="event-meta" style={{ marginTop: 0 }}>
+              <span><Users size={14} /> {overview.registeredPlayers} registered</span>
+              <span><MapPin size={14} /> {overview.venues} venue{overview.venues === 1 ? "" : "s"} · {overview.courts} court{overview.courts === 1 ? "" : "s"}</span>
+              <span><Trophy size={14} /> {dashboard.activeDivisionCount} active division{dashboard.activeDivisionCount === 1 ? "" : "s"}</span>
+            </div>
+            <button className="btn btn-ink sm next-action" onClick={() => navigate("settings")}>
+              Open settings <ArrowRight size={14} />
+            </button>
           </div>
         </section>
       </div>
@@ -302,50 +241,209 @@ export default function Dashboard({
         <div className="card kpi">
           <div className="k-head">
             <span className="k-ico" style={{ background: "#eefbcc", color: "#5d7d08" }}><Users size={18} /></span>
-            <span className="k-delta neutral">{overview.activePlayers} active</span>
+            <span className="k-delta neutral">{overview.inactivePlayers} inactive</span>
           </div>
-          <div className="k-label">Registered players</div>
-          <div className="k-value">{overview.registeredPlayers}</div>
-          <div className="k-note">
-            {overview.registeredPlayers === 0
-              ? "No players stored yet"
-              : `${overview.inactivePlayers} inactive · ${overview.venues} venue${overview.venues === 1 ? "" : "s"}`}
-          </div>
+          <div className="k-label">Active players</div>
+          <div className="k-value">{overview.activePlayers}</div>
+          <div className="k-note">Inactive players are kept, with history, and excluded from new selection.</div>
         </div>
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#fff1ec", color: "#e64f2e" }}><Trophy size={18} /></span>
-            <span className="k-delta neutral">{overview.eligibleCompletedMatches} rating-eligible</span>
+            <span className="k-ico" style={{ background: "#e8f3ff", color: "#2b7de0" }}><Volleyball size={18} /></span>
+            <span className="k-delta neutral">Derived</span>
           </div>
-          <div className="k-label">Completed matches</div>
-          <div className="k-value">{overview.completedMatches}</div>
-          <div className="k-note">
-            {overview.completedMatches === 0
-              ? "No results recorded yet"
-              : `${overview.scheduledMatches} scheduled · ${overview.inProgressMatches} in progress`}
-          </div>
+          <div className="k-label">Provisional players</div>
+          <div className="k-value">{rating.classifications.Provisional}</div>
+          <div className="k-note">Developing {rating.classifications.Developing} · Established {rating.classifications.Established}</div>
         </div>
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#e8f3ff", color: "#2b7de0" }}><CalendarDays size={18} /></span>
-            <span className="k-delta neutral">{overview.eventsTotal} total</span>
+            <span className="k-ico" style={{ background: "#fff1ec", color: "#e64f2e" }}><Zap size={18} /></span>
+            <span className="k-delta neutral">{dashboard.activeDivisionCount} active</span>
           </div>
-          <div className="k-label">Upcoming events</div>
-          <div className="k-value">{overview.upcomingEvents}</div>
-          <div className="k-note">
-            {overview.eventsTotal === 0 ? "No events stored yet" : `${overview.upcomingEvents} planned or active from today`}
-          </div>
+          <div className="k-label">Divisions with active players</div>
+          <div className="k-value">{dashboard.divisionsWithActivePlayers}</div>
+          <div className="k-note">Of {orderedDivisions.length} configured divisions. Host-assigned, never inferred from rating.</div>
         </div>
         <div className="card kpi">
           <div className="k-head">
-            <span className="k-ico" style={{ background: "#241b00", color: "#ffb020" }}><Activity size={18} /></span>
-            <span className="k-delta neutral">{overview.liveMatchSnapshots} live snapshot{overview.liveMatchSnapshots === 1 ? "" : "s"}</span>
+            <span className="k-ico" style={{ background: "#241b00", color: "#ffb020" }}><ShieldCheck size={18} /></span>
+            <span className="k-delta neutral">{unassessedPlayers.length === 0 ? "All assessed" : `${unassessedPlayers.length} unassessed`}</span>
           </div>
-          <div className="k-label">Active matches</div>
-          <div className="k-value">{overview.inProgressMatches}</div>
-          <div className="k-note">
-            {overview.inProgressMatches === 0 ? "No courts in play" : `${overview.plannedSessions} planned session${overview.plannedSessions === 1 ? "" : "s"}`}
-          </div>
+          <div className="k-label">Players with a baseline</div>
+          <div className="k-value">{assessedPlayers}</div>
+          <div className="k-note">Initial assessments are baselines, never match results.</div>
+        </div>
+      </div>
+
+      {/* ——— Club detail grid ——— */}
+      <div className="dash-grid">
+        <div className="dash-col">
+          <section className="card card-pad" aria-label="Player classification distribution">
+            <div className="spread" style={{ alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Player classifications</div>
+                <h3 className="display card-title">Provisional · Developing · Established</h3>
+              </div>
+              <span className="chip">Eligible matches only</span>
+            </div>
+            {overview.registeredPlayers === 0 ? (
+              <EmptyBlock
+                icon={<Volleyball size={18} />}
+                title="No players to classify yet"
+                text="Classification is derived from eligible completed matches once players and match records exist. Nothing is estimated."
+              />
+            ) : (
+              <div className="list-stack">
+                {CLASSIFICATION_BANDS.map((band) => (
+                  <div className="list-row static" key={band.label}>
+                    <span className="list-main">
+                      <b>{band.label}</b>
+                      <span className="muted">{band.range}</span>
+                    </span>
+                    <span className="chip">{rating.classifications[band.label]}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="muted module-note">
+              Classification comes from eligible completed matches, never from numerical rating or club division.
+              {unassessedPlayers.length > 0
+                ? ` ${unassessedPlayers.length} player${unassessedPlayers.length === 1 ? "" : "s"} have no baseline assessment yet.`
+                : " Every registered player has a baseline assessment."}
+            </p>
+          </section>
+
+          <section className="card" aria-label="Division distribution">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Divisions</div>
+                <h3 className="display card-title">Players by club division</h3>
+              </div>
+              <button className="linkish" onClick={() => navigate("settings")}>
+                Manage <ChevronRight size={15} />
+              </button>
+            </div>
+            <div className="list-stack">
+              {orderedDivisions.map((division, index) => (
+                <div className="list-row static" key={division.id}>
+                  <span className="mono" style={{ fontWeight: 800, color: "var(--faint)", width: 18 }}>{index + 1}</span>
+                  <span className="list-main">
+                    <b>{division.name}</b>
+                    <span className="muted">
+                      {division.activePlayers === 0 ? "No active players" : `${division.activePlayers} active`}
+                      {" · "}
+                      {division.inactivePlayers} inactive
+                    </span>
+                  </span>
+                  {!division.active && <span className="chip">Division inactive</span>}
+                </div>
+              ))}
+            </div>
+            <p className="muted module-note" style={{ padding: "0 22px 18px" }}>
+              Divisions are assigned by the host. A player&apos;s numerical rating or classification never changes their division.
+            </p>
+          </section>
+
+          <section className="card" aria-label="Recently registered players">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Players</div>
+                <h3 className="display card-title">Recently registered</h3>
+              </div>
+              <button className="linkish" onClick={() => navigate("players")}>
+                Directory <ChevronRight size={15} />
+              </button>
+            </div>
+            {recentPlayers.length === 0 ? (
+              <EmptyBlock
+                icon={<Users size={18} />}
+                title="No players stored yet"
+                text="Register the first club member from the Players module. Nothing is pre-filled."
+              />
+            ) : (
+              recentPlayers.map((row) => (
+                <button
+                  className="list-row"
+                  key={row.player.id}
+                  onClick={() => navigate("players", { player: row.player.id })}
+                  aria-label={`Open profile for ${row.player.fullName}`}
+                >
+                  <Avatar name={row.player.fullName} size="md" />
+                  <span className="list-main">
+                    <b>{row.player.fullName}</b>
+                    <span className="muted">
+                      {row.divisionName ?? "Unknown division"} · Rating {row.player.rating.toFixed(2)} ·{" "}
+                      {row.classification} ({row.eligibleMatchCount} eligible)
+                    </span>
+                  </span>
+                  <span className={`chip ${row.player.status === "active" ? "lime" : ""}`}>
+                    {row.player.status === "active" ? "Active" : "Inactive"}
+                  </span>
+                </button>
+              ))
+            )}
+          </section>
+        </div>
+
+        <div className="dash-col">
+          <section className="card" aria-label="Recent club activity">
+            <div className="card-head spread">
+              <div style={{ minWidth: 0 }}>
+                <div className="eyebrow">Audit trail</div>
+                <h3 className="display card-title">Recent activity</h3>
+              </div>
+              <span className="chip">{db.activityLog.length} entr{db.activityLog.length === 1 ? "y" : "ies"}</span>
+            </div>
+            {recentActivity.length === 0 ? (
+              <EmptyBlock
+                icon={<Activity size={18} />}
+                title="No activity yet"
+                text="Changes made in Dinkr are recorded here with real timestamps. This database starts with no fake history."
+              />
+            ) : (
+              recentActivity.map(({ entry, target }) => {
+                const content = (
+                  <>
+                    <span className="activity-dot" aria-hidden />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="activity-summary">{entry.summary || entry.action}</div>
+                      <div className="muted match-sub">{entry.action} · {formatTimestamp(entry.timestamp)}</div>
+                    </div>
+                    {target && <ChevronRight size={15} aria-hidden />}
+                  </>
+                );
+                return target ? (
+                  <button
+                    className="activity-row activity-link"
+                    key={entry.id}
+                    onClick={() => navigate(target.route, target.playerId ? { player: target.playerId } : undefined)}
+                    aria-label={`Open ${target.route === "players" ? "player" : "settings"} for activity: ${entry.summary || entry.action}`}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div className="activity-row" key={entry.id}>{content}</div>
+                );
+              })
+            )}
+          </section>
+
+          <section className="card card-pad" aria-label="Quick actions">
+            <div className="eyebrow">Quick actions</div>
+            <h3 className="display card-title">Keep the club moving</h3>
+            <div className="list-stack" style={{ marginTop: 12 }}>
+              <button className="btn btn-primary" onClick={() => navigate("players")}>
+                <Users size={15} /> Register or manage players
+              </button>
+              <button className="btn btn-ghost" onClick={() => navigate("settings")}>
+                <Settings size={15} /> Divisions &amp; facilities
+              </button>
+              <button className="btn btn-ghost" onClick={() => navigate("settings")}>
+                <ShieldCheck size={15} /> Backup &amp; restore
+              </button>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -365,224 +463,10 @@ export default function Dashboard({
         ))}
       </div>
 
-      {/* ——— Operational overview ——— */}
-      <div className="dash-grid">
-        <div className="dash-col">
-          <section className="card" aria-label="Recent completed matches">
-            <div className="card-head spread">
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Match results</div>
-                <h3 className="display card-title">Recent completed matches</h3>
-              </div>
-              <span className="chip">{overview.completedMatches} total</span>
-            </div>
-            {overview.recentMatches.length === 0 ? (
-              <EmptyBlock
-                icon={<Swords size={18} />}
-                title="No completed matches yet"
-                text="Completed match results will appear here once match scoring is connected to the club database. Scheduled and in-progress matches never count as played."
-              />
-            ) : (
-              overview.recentMatches.map((match) => (
-                <div className="match-row" key={match.id}>
-                  <span className={`result-badge ${match.winner === "A" ? "w" : "l"}`} aria-label={`Side ${match.winner ?? "A"} won`}>
-                    {match.winner ?? "–"}
-                  </span>
-                  <Avatar name={sideName(match, "A")} size="md" />
-                  <div className="match-main">
-                    <div className="match-title">{sideName(match, "A")} vs {sideName(match, "B")}</div>
-                    <div className="muted match-sub">
-                      {match.format === "doubles" ? "Doubles" : "Singles"} · {match.games.length} game{match.games.length === 1 ? "" : "s"}
-                      {match.ratingEligibility.eligible ? " · Rating-eligible" : " · Not rating-eligible"}
-                    </div>
-                  </div>
-                  <div className="match-score">
-                    {gamesSummary(match)}
-                    <small>{formatTimestamp(match.completedAt)}</small>
-                  </div>
-                </div>
-              ))
-            )}
-          </section>
-
-          <section className="card card-pad" aria-label="Rating overview">
-            <div className="spread" style={{ alignItems: "flex-start" }}>
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Rating overview</div>
-                <h3 className="display card-title">Classification distribution</h3>
-              </div>
-              <span className="chip">Official formula pending approval</span>
-            </div>
-            {overview.registeredPlayers === 0 ? (
-              <EmptyBlock
-                icon={<Volleyball size={18} />}
-                title="No player ratings yet"
-                text="When players exist, classification is derived from rating-eligible completed matches: Provisional 0–8, Developing 9–19, Established 20+. No rating formula is active in this build."
-              />
-            ) : (
-              <>
-                <div className="rating-overview-row">
-                  <div className="stat-box">
-                    <b>{rating.average === null ? "—" : rating.average.toFixed(2)}</b>
-                    <span>Average rating</span>
-                  </div>
-                  <div className="stat-box">
-                    <b>{rating.minimum === null ? "—" : rating.minimum.toFixed(2)}</b>
-                    <span>Lowest stored</span>
-                  </div>
-                  <div className="stat-box">
-                    <b>{rating.maximum === null ? "—" : rating.maximum.toFixed(2)}</b>
-                    <span>Highest stored</span>
-                  </div>
-                </div>
-                <div className="classification-row">
-                  <span className="chip">Provisional · {rating.classifications.Provisional}</span>
-                  <span className="chip">Developing · {rating.classifications.Developing}</span>
-                  <span className="chip">Established · {rating.classifications.Established}</span>
-                </div>
-              </>
-            )}
-          </section>
-
-          <section className="card" aria-label="Recent activity">
-            <div className="card-head spread">
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Audit trail</div>
-                <h3 className="display card-title">Recent activity</h3>
-              </div>
-              <span className="chip">{db.activityLog.length} entr{db.activityLog.length === 1 ? "y" : "ies"}</span>
-            </div>
-            {overview.recentActivity.length === 0 ? (
-              <EmptyBlock
-                icon={<Activity size={18} />}
-                title="No activity yet"
-                text="Activity entries are recorded as the host makes changes in Dinkr. This database starts with no fake history."
-              />
-            ) : (
-              overview.recentActivity.map((entry) => (
-                <div className="activity-row" key={entry.id}>
-                  <span className="activity-dot" aria-hidden />
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="activity-summary">{entry.summary || entry.action}</div>
-                    <div className="muted match-sub">{entry.action} · {entry.entityType}{entry.entityId ? ` · ${entry.entityId}` : ""}</div>
-                  </div>
-                  <time className="activity-time">{formatTimestamp(entry.timestamp)}</time>
-                </div>
-              ))
-            )}
-          </section>
-        </div>
-
-        <div className="dash-col">
-          <section className="card" aria-label="Planned and active Open Play sessions">
-            <div className="card-head spread">
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Sessions</div>
-                <h3 className="display card-title">Planned &amp; active Open Play</h3>
-              </div>
-              <button className="linkish" onClick={() => navigate("open-play")}>
-                Module <ChevronRight size={15} />
-              </button>
-            </div>
-            {overview.sessions.length === 0 ? (
-              <EmptyBlock
-                icon={<Play size={18} />}
-                title="No Open Play sessions yet"
-                text="Planned and active sessions will appear here. Session setup and court operations arrive with a later phase."
-              />
-            ) : (
-              overview.sessions.slice(0, 4).map((session) => {
-                const date = eventDateParts(session.date);
-                return (
-                  <button key={session.id} className="row list-row" onClick={() => navigate("open-play")}>
-                    <span className="event-date compact"><b>{date.day}</b><span>{date.month}</span></span>
-                    <span className="list-main">
-                      <b>{session.name}</b>
-                      <span className="muted">{session.startTime}{session.endTime ? `–${session.endTime}` : ""} · {sessionVenue(session)}</span>
-                    </span>
-                    <span className="chip">{session.status === "active" ? "Active" : "Planned"}</span>
-                  </button>
-                );
-              })
-            )}
-          </section>
-
-          <section className="card" aria-label="Upcoming events">
-            <div className="card-head spread">
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Events</div>
-                <h3 className="display card-title">Upcoming events</h3>
-              </div>
-              <button className="linkish" onClick={() => navigate("events")}>
-                Module <ChevronRight size={15} />
-              </button>
-            </div>
-            {overview.upcomingEventList.length === 0 ? (
-              <EmptyBlock
-                icon={<CalendarDays size={18} />}
-                title="No upcoming events yet"
-                text="Events you add will appear here. No sample events are loaded, and capacity or waitlist rules are not enforced yet."
-              />
-            ) : (
-              overview.upcomingEventList.slice(0, 4).map((event) => {
-                const date = eventDateParts(event.date);
-                return (
-                  <button key={event.id} className="row list-row" onClick={() => navigate("events")}>
-                    <span className="event-date compact"><b>{date.day}</b><span>{date.month}</span></span>
-                    <span className="list-main">
-                      <b>{event.name}</b>
-                      <span className="muted">{event.startTime} · {eventVenue(event)}</span>
-                    </span>
-                    <span className="chip">{event.status === "active" ? "Active" : "Planned"}</span>
-                  </button>
-                );
-              })
-            )}
-          </section>
-
-          <section className="card card-pad" aria-label="Tournament progress">
-            <div className="spread" style={{ alignItems: "flex-start" }}>
-              <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Tournaments</div>
-                <h3 className="display card-title">Tournament progress</h3>
-              </div>
-              <button className="linkish" onClick={() => navigate("tournaments")}>
-                Module <ChevronRight size={15} />
-              </button>
-            </div>
-            {overview.tournamentsTotal === 0 ? (
-              <EmptyBlock
-                icon={<Trophy size={18} />}
-                title="No tournaments yet"
-                text="Tournament records, brackets and snapshots will appear here when tournament operations are implemented."
-              />
-            ) : (
-              <div className="tournament-summary">
-                <div className="stat-box"><b>{overview.tournamentsTotal}</b><span>Total</span></div>
-                <div className="stat-box"><b>{overview.tournamentsInProgress}</b><span>In progress</span></div>
-                <div className="stat-box"><b>{overview.tournamentsDraft}</b><span>Draft</span></div>
-                <div className="stat-box"><b>{db.tournamentSnapshots.length}</b><span>Snapshots</span></div>
-              </div>
-            )}
-          </section>
-
-          <section className="card card-pad" aria-label="Venues and courts">
-            <div className="eyebrow">Facilities</div>
-            <h3 className="display card-title">Venues &amp; courts</h3>
-            {overview.venues === 0 && overview.courts === 0 ? (
-              <EmptyBlock
-                icon={<MapPin size={18} />}
-                title="No venues or courts yet"
-                text="Venues and courts you add in Settings will be available for sessions, events and tournaments."
-              />
-            ) : (
-              <p className="muted" style={{ fontSize: 13, marginTop: 10, lineHeight: 1.5 }}>
-                {overview.venues} venue{overview.venues === 1 ? "" : "s"} and {overview.courts} court{overview.courts === 1 ? "" : "s"} stored on this device.
-              </p>
-            )}
-          </section>
-        </div>
-      </div>
+      <p className="rule-note" style={{ marginTop: 18 }}>
+        <b>Not implemented yet:</b> match scoring, Open Play sessions, events and tournaments. Their modules stay honest
+        and empty until those phases are authorized, and this dashboard shows no simulated activity for them.
+      </p>
     </div>
   );
 }
