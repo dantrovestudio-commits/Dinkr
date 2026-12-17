@@ -173,7 +173,13 @@ function isClubSettings(v: unknown): boolean {
     isArrayOf(isNonEmptyStr)(v.courtIds) &&
     isNum(v.defaultStartingRating) && isNum(v.minimumRating) &&
     v.minimumRating >= 0 && v.defaultStartingRating >= v.minimumRating &&
+    // Mirrored rating settings must agree with the parameter snapshot, and
+    // the parameter minimum must not exceed the parameter starting rating.
     isRatingParameters(v.ratingParameters) &&
+    isObj(v.ratingParameters) &&
+    v.defaultStartingRating === v.ratingParameters.startingRating &&
+    v.minimumRating === v.ratingParameters.minimumRating &&
+    v.ratingParameters.minimumRating <= v.ratingParameters.startingRating &&
     isScoringDefaults(v.scoringDefaults) &&
     isObj(v.openPlayDefaults) &&
     isFormat(v.openPlayDefaults.format) &&
@@ -464,6 +470,35 @@ function pushDuplicateRefs(refs: string[], path: string, issues: ValidationIssue
 // ————— Public validation —————
 
 /**
+ * Detects any cycle in winner-of/loser-of bracket source references.
+ * Shared by the live database validator and tournament snapshot payloads.
+ */
+function bracketReferenceCycle(
+  refs: ReadonlyArray<{ matchId: string; slotA: { type: string; matchId?: unknown }; slotB: { type: string; matchId?: unknown } }>,
+): boolean {
+  const refByMatch = new Map<string, (typeof refs)[number]>();
+  refs.forEach((ref) => {
+    if (!refByMatch.has(ref.matchId)) refByMatch.set(ref.matchId, ref);
+  });
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const hasCycle = (matchId: string): boolean => {
+    if (visiting.has(matchId)) return true;
+    if (visited.has(matchId)) return false;
+    const ref = refByMatch.get(matchId);
+    if (!ref) return false;
+    visiting.add(matchId);
+    for (const slot of [ref.slotA, ref.slotB]) {
+      if ((slot.type === "winner-of" || slot.type === "loser-of") && typeof slot.matchId === "string" && hasCycle(slot.matchId)) return true;
+    }
+    visiting.delete(matchId);
+    visited.add(matchId);
+    return false;
+  };
+  return refs.some((ref) => hasCycle(ref.matchId));
+}
+
+/**
  * Validates record shapes plus cross-record relationships. Pure, synchronous
  * and independent of browser storage. Used on load, before save, and for
  * every backup before anything is changed.
@@ -475,7 +510,24 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
     return [{ path: "schemaVersion", message: `expected schema version ${CLUB_SCHEMA_VERSION}.` }];
   }
   if (!isClubSettings(value.settings)) {
-    return [{ path: "settings", message: "invalid club settings." }];
+    const settingsIssues: ValidationIssue[] = [];
+    const s = value.settings;
+    if (isObj(s)) {
+      const rp = isObj(s.ratingParameters) ? s.ratingParameters : null;
+      if (rp) {
+        if (isNum(s.defaultStartingRating) && isNum(rp.startingRating) && s.defaultStartingRating !== rp.startingRating) {
+          settingsIssues.push({ path: "settings.defaultStartingRating", message: "must equal settings.ratingParameters.startingRating." });
+        }
+        if (isNum(s.minimumRating) && isNum(rp.minimumRating) && s.minimumRating !== rp.minimumRating) {
+          settingsIssues.push({ path: "settings.minimumRating", message: "must equal settings.ratingParameters.minimumRating." });
+        }
+        if (isNum(rp.minimumRating) && isNum(rp.startingRating) && rp.minimumRating > rp.startingRating) {
+          settingsIssues.push({ path: "settings.ratingParameters.minimumRating", message: "must not exceed settings.ratingParameters.startingRating." });
+        }
+      }
+    }
+    settingsIssues.push({ path: "settings", message: "invalid club settings." });
+    return settingsIssues;
   }
 
   const playersOk = checkArray(value.players, isPlayer, "players", issues);
@@ -714,16 +766,43 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
 
   // ————— Rating ledger (structural integrity only; no formula) —————
 
+  // Only a valid reversal of an original application marks that application
+  // reversed. Invalid references never suppress the checks below, and a
+  // reversal can never target another reversal (no chains or cycles).
   const reversedIds = new Set<string>();
   db.ratingApplications.forEach((a, i) => {
-    if (a.reversalReference !== null) {
-      const target = ratingAppById.get(a.reversalReference);
-      if (!target) {
-        issues.push({ path: `ratingApplications[${i}].reversalReference`, message: `unknown application "${a.reversalReference}".` });
-      } else if (target.playerId !== a.playerId) {
-        issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "a reversal must reference the same player." });
+    if (a.kind !== "reversal") {
+      if (a.reversalReference !== null) {
+        issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "only a reversal application may carry a reversal reference." });
       }
-      if (target) reversedIds.add(target.id);
+    } else if (a.reversalReference !== null) {
+      if (a.reversalReference === a.id) {
+        issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "an application cannot reverse itself." });
+      } else {
+        const target = ratingAppById.get(a.reversalReference);
+        if (!target) {
+          issues.push({ path: `ratingApplications[${i}].reversalReference`, message: `unknown application "${a.reversalReference}".` });
+        } else {
+          let valid = true;
+          if (target.playerId !== a.playerId) {
+            issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "a reversal must reference the same player." });
+            valid = false;
+          }
+          if (target.kind === "reversal") {
+            issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "a reversal may only target an original, non-reversal application." });
+            valid = false;
+          }
+          if (a.matchId !== target.matchId) {
+            issues.push({ path: `ratingApplications[${i}].matchId`, message: "a reversal must reference the same match as its target." });
+            valid = false;
+          }
+          if (reversedIds.has(target.id)) {
+            issues.push({ path: `ratingApplications[${i}].reversalReference`, message: "this application has already been reversed." });
+            valid = false;
+          }
+          if (valid) reversedIds.add(target.id);
+        }
+      }
     }
     if (a.kind === "initial-assessment" && a.matchId !== null) {
       issues.push({ path: `ratingApplications[${i}].matchId`, message: "an initial assessment must not reference a match." });
@@ -919,27 +998,8 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
   });
 
   // Bracket references must be acyclic.
-  const refByMatch = new Map(db.tournamentMatchReferences.map((r) => [r.matchId, r]));
-  const visiting = new Set<string>();
-  const visited = new Set<string>();
-  const hasCycle = (matchId: string): boolean => {
-    if (visiting.has(matchId)) return true;
-    if (visited.has(matchId)) return false;
-    const ref = refByMatch.get(matchId);
-    if (!ref) return false;
-    visiting.add(matchId);
-    for (const slot of [ref.slotA, ref.slotB]) {
-      if ((slot.type === "winner-of" || slot.type === "loser-of") && hasCycle(slot.matchId)) return true;
-    }
-    visiting.delete(matchId);
-    visited.add(matchId);
-    return false;
-  };
-  for (const ref of db.tournamentMatchReferences) {
-    if (hasCycle(ref.matchId)) {
-      issues.push({ path: "tournamentMatchReferences", message: "bracket source references contain a cycle." });
-      break;
-    }
+  if (bracketReferenceCycle(db.tournamentMatchReferences)) {
+    issues.push({ path: "tournamentMatchReferences", message: "bracket source references contain a cycle." });
   }
 
   db.tournamentSnapshots.forEach((snap, i) => {
@@ -965,6 +1025,8 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
   }
   const t = payload.tournament;
   const entryMap = new Map<string, (typeof payload.entries)[number]>();
+  const activeEntryStatuses = new Set(["active", "checked-in", "late"]);
+  const activePlayerEntry = new Map<string, string>();
   payload.entries.forEach((e, i) => {
     if (entryMap.has(e.id)) issues.push({ path: `${basePath}.entries[${i}].id`, message: "duplicate entry id." });
     entryMap.set(e.id, e);
@@ -975,6 +1037,17 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
     if (e.playerIds.length !== expectedSize) {
       issues.push({ path: `${basePath}.entries[${i}].playerIds`, message: `expected ${expectedSize} player(s).` });
     }
+    if (new Set(e.playerIds).size !== e.playerIds.length) {
+      issues.push({ path: `${basePath}.entries[${i}].playerIds`, message: "duplicate player in entry." });
+    }
+    if (activeEntryStatuses.has(e.status)) {
+      e.playerIds.forEach((playerId) => {
+        if (activePlayerEntry.has(playerId)) {
+          issues.push({ path: `${basePath}.entries[${i}]`, message: `player "${playerId}" has more than one active entry in this tournament.` });
+        }
+        activePlayerEntry.set(playerId, e.id);
+      });
+    }
   });
   const poolMap = new Map<string, (typeof payload.pools)[number]>();
   payload.pools.forEach((p, i) => {
@@ -983,6 +1056,7 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
     if (p.tournamentId !== t.id) {
       issues.push({ path: `${basePath}.pools[${i}].tournamentId`, message: "pool belongs to another tournament." });
     }
+    pushDuplicateRefs(p.entryIds, `${basePath}.pools[${i}].entryIds`, issues, "entry");
     p.entryIds.forEach((entryId) => {
       const entry = entryMap.get(entryId);
       if (!entry) issues.push({ path: `${basePath}.pools[${i}].entryIds`, message: `unknown entry "${entryId}".` });
@@ -990,8 +1064,13 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
     });
   });
   payload.entries.forEach((e, i) => {
-    if (e.poolId !== null && !poolMap.has(e.poolId)) {
-      issues.push({ path: `${basePath}.entries[${i}].poolId`, message: `unknown pool "${e.poolId}".` });
+    if (e.poolId !== null) {
+      const pool = poolMap.get(e.poolId);
+      if (!pool) {
+        issues.push({ path: `${basePath}.entries[${i}].poolId`, message: `unknown pool "${e.poolId}".` });
+      } else if (!pool.entryIds.includes(e.id)) {
+        issues.push({ path: `${basePath}.entries[${i}].poolId`, message: "entry is not listed in its assigned pool." });
+      }
     }
   });
   const matchMap = new Map<string, (typeof payload.matches)[number]>();
@@ -1003,7 +1082,13 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
     }
   });
   const refMatchIds = new Set<string>();
+  const refIds = new Set<string>();
+  const refByMatchId = new Map<string, (typeof payload.matchReferences)[number]>();
   payload.matchReferences.forEach((ref, i) => {
+    if (refIds.has(ref.id)) {
+      issues.push({ path: `${basePath}.matchReferences[${i}].id`, message: "duplicate reference id." });
+    }
+    refIds.add(ref.id);
     if (ref.tournamentId !== t.id) {
       issues.push({ path: `${basePath}.matchReferences[${i}].tournamentId`, message: "reference belongs to another tournament." });
     }
@@ -1014,13 +1099,20 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
       issues.push({ path: `${basePath}.matchReferences[${i}].matchId`, message: "duplicate reference for match." });
     }
     refMatchIds.add(ref.matchId);
+    if (!refByMatchId.has(ref.matchId)) refByMatchId.set(ref.matchId, ref);
     if (ref.poolId !== null && !poolMap.has(ref.poolId)) {
       issues.push({ path: `${basePath}.matchReferences[${i}].poolId`, message: `unknown pool "${ref.poolId}".` });
     }
+    if (JSON.stringify(ref.slotA) === JSON.stringify(ref.slotB)) {
+      issues.push({ path: `${basePath}.matchReferences[${i}]`, message: "both bracket slots reference the same source." });
+    }
     for (const slotKey of ["slotA", "slotB"] as const) {
       const slot = ref[slotKey];
-      if (slot.type === "entrant" && !entryMap.has(slot.entryId)) {
-        issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: `unknown entry "${slot.entryId}".` });
+      if (slot.type === "entrant") {
+        const entry = entryMap.get(slot.entryId);
+        if (!entry || entry.tournamentId !== t.id) {
+          issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: `unknown entry "${slot.entryId}".` });
+        }
       }
       if ((slot.type === "winner-of" || slot.type === "loser-of") && !refMatchIds.has(slot.matchId)) {
         // Forward references are resolved in a second pass below.
@@ -1035,9 +1127,20 @@ export function validateTournamentSnapshotPayload(payload: unknown, basePath = "
           issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: `unknown source match "${slot.matchId}".` });
         } else if (slot.matchId === ref.matchId) {
           issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: "slot references its own match." });
+        } else {
+          const sourceRef = refByMatchId.get(slot.matchId);
+          const sourceMatch = matchMap.get(slot.matchId);
+          if (!sourceRef || !sourceMatch) {
+            issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: `unknown source match "${slot.matchId}".` });
+          } else if (sourceRef.tournamentId !== t.id || sourceMatch.tournamentId !== t.id) {
+            issues.push({ path: `${basePath}.matchReferences[${i}].${slotKey}`, message: "source match belongs to another tournament." });
+          }
         }
       }
     }
   });
+  if (bracketReferenceCycle(payload.matchReferences)) {
+    issues.push({ path: `${basePath}.matchReferences`, message: "bracket source references contain a cycle." });
+  }
   return issues;
 }
