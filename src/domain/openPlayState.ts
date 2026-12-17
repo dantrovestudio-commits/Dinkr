@@ -12,6 +12,11 @@ export const SESSION_PAUSE_ACTION = "session.pause";
 export const SESSION_RESUME_ACTION = "session.resume";
 
 export function isSessionPaused(db: ClubDatabase, sessionId: ID): boolean {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === sessionId);
+  // Only an Active session can be paused. Planned, completed and cancelled
+  // sessions are never reported as paused, even if an old pause entry remains;
+  // the audit history itself is left untouched.
+  if (!session || session.status !== "active") return false;
   let latestIndex = -1;
   let latestAction: string | null = null;
   db.activityLog.forEach((entry, index) => {
