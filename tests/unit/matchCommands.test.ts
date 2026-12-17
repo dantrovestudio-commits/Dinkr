@@ -263,4 +263,133 @@ describe('match commands (M4)', () => {
     );
     expect(session?.current.serving).toBe('A');
   });
+
+  it('refuses to start a scheduled match whose stored scoring configuration is invalid', () => {
+    const created = createDoubles(dbWithPlayers());
+    const broken: ClubDatabase = {
+      ...created.db,
+      matches: created.db.matches.map((match) => ({ ...match, scoring: { ...match.scoring, bestOf: 2 } })),
+    };
+    // Structurally valid database; only the engine rules reject the setting.
+    expect(validateClubDatabase(broken)).toEqual([]);
+    const before = JSON.stringify(broken);
+
+    const outcome = startMatch(broken, { matchId: created.value, firstServer: 'A' }, ctx());
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.issues.some((issue) => /Best-of/.test(issue.message))).toBe(true);
+    expect(JSON.stringify(broken)).toBe(before);
+    expect(broken.liveMatchSnapshots).toEqual([]);
+    expect(broken.matches[0].status).toBe('scheduled');
+  });
+
+  it('cannot complete a match from a crafted match-over flag the rules do not support', () => {
+    const { db, matchId } = startedMatch();
+    const snapshot = db.liveMatchSnapshots[0];
+    const session = readEngineSession(snapshot.engineState, snapshot.undoHistory)!;
+    const crafted = {
+      ...session.current,
+      score: { A: 3, B: 0 },
+      gameResults: [{ gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const }],
+      gameStatus: 'match-over' as const,
+      gameWinner: 'A' as const,
+      matchWinner: 'A' as const,
+    };
+    const craftedDb: ClubDatabase = {
+      ...db,
+      liveMatchSnapshots: [
+        { ...snapshot, score: { A: 3, B: 0 }, engineState: crafted as unknown as typeof snapshot.engineState, undoHistory: [] },
+      ],
+    };
+    // The stored flag looks valid structurally; only the rules check catches it.
+    expect(validateClubDatabase(craftedDb)).toEqual([]);
+    const before = JSON.stringify(craftedDb);
+
+    const outcome = completeMatch(craftedDb, { matchId }, ctx());
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.issues.length).toBeGreaterThan(0);
+    expect(JSON.stringify(craftedDb)).toBe(before);
+  });
+
+  it('refuses to start another game when the stored games already decide the match', () => {
+    const { db, matchId } = startedMatch();
+    const snapshot = db.liveMatchSnapshots[0];
+    const session = readEngineSession(snapshot.engineState, snapshot.undoHistory)!;
+    const crafted = {
+      ...session.current,
+      score: { A: 3, B: 0 },
+      gameResults: [
+        { gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const },
+        { gameNumber: 2, scoreA: 3, scoreB: 0, winner: 'A' as const },
+      ],
+      gameStatus: 'game-over' as const,
+      gameWinner: 'A' as const,
+      matchWinner: null,
+    };
+    const craftedDb: ClubDatabase = {
+      ...db,
+      liveMatchSnapshots: [
+        { ...snapshot, score: { A: 3, B: 0 }, engineState: crafted as unknown as typeof snapshot.engineState, undoHistory: [] },
+      ],
+    };
+    expect(validateClubDatabase(craftedDb)).toEqual([]);
+    const before = JSON.stringify(craftedDb);
+
+    const outcome = scoreMatch(craftedDb, { matchId, action: { type: 'start-next-game' } }, ctx());
+    expect(outcome.ok).toBe(false);
+    expect(JSON.stringify(craftedDb)).toBe(before);
+  });
+
+  it('completes a valid high best-of match without an arbitrary game cap', () => {
+    const scoring: ScoringConfig = { mode: 'side-out', targetScore: 1, winByTwo: false, bestOf: 101 };
+    const created = createDoubles(dbWithPlayers(), scoring);
+    let current = ok(startMatch(created.db, { matchId: created.value, firstServer: 'A' }, ctx())).db;
+    for (let game = 1; game <= 51; game += 1) {
+      current = ok(scoreMatch(current, { matchId: created.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+      if (game < 51) {
+        current = ok(scoreMatch(current, { matchId: created.value, action: { type: 'start-next-game' } }, ctx())).db;
+      }
+    }
+    const completed = ok(completeMatch(current, { matchId: created.value }, ctx()));
+    expect(completed.db.matches[0].games).toHaveLength(51);
+    expect(completed.db.matches[0].winner).toBe('A');
+    expect(completed.db.liveMatchSnapshots).toEqual([]);
+  });
+
+  it('rejects a singles snapshot whose server index does not exist on the roster', () => {
+    const db = dbWithPlayers();
+    const created = createMatch(db, { format: 'singles', sideA: ['p1'], sideB: ['p3'], scoring: SCORING }, ctx());
+    const started = ok(startMatch(created.db, { matchId: created.value, firstServer: 'A' }, ctx()));
+    const snapshot = started.db.liveMatchSnapshots[0];
+    const session = readEngineSession(snapshot.engineState, snapshot.undoHistory)!;
+    const crafted = { ...session.current, serverIndex: 1 as const };
+    const craftedDb: ClubDatabase = {
+      ...started.db,
+      liveMatchSnapshots: [{ ...snapshot, engineState: crafted as unknown as typeof snapshot.engineState }],
+    };
+    expect(validateClubDatabase(craftedDb).some((issue) => /singles has one server/.test(issue.message))).toBe(true);
+  });
+
+  it('rejects an injected undo-history state during load validation', () => {
+    const { db, matchId } = startedMatch();
+    let played = rally(db, matchId, 'A').db;
+    played = rally(played, matchId, 'B').db;
+    expect(validateClubDatabase(played, { verifyHistoryContinuity: true })).toEqual([]);
+
+    const snapshot = played.liveMatchSnapshots[0];
+    const history = snapshot.undoHistory as unknown[];
+    const injectedState = { ...(history[1] as Record<string, unknown>), score: { A: 7, B: 7 } };
+    const injected: ClubDatabase = {
+      ...played,
+      liveMatchSnapshots: [{ ...snapshot, undoHistory: [history[0], injectedState] }],
+    };
+    // Structurally valid, but not a real forward chain.
+    expect(validateClubDatabase(injected)).toEqual([]);
+    expect(
+      validateClubDatabase(injected, { verifyHistoryContinuity: true }).some((issue) =>
+        /continuous scoring sequence/.test(issue.message),
+      ),
+    ).toBe(true);
+  });
 });

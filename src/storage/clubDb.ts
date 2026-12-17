@@ -223,7 +223,7 @@ function corruptState(storage: StorageLike, raw: string, issues: string[]): Club
 }
 
 function isValidatedDocument(parsed: unknown): ValidationIssue[] {
-  return validateClubDatabase(parsed);
+  return validateClubDatabase(parsed, { verifyHistoryContinuity: true });
 }
 
 /**
@@ -433,7 +433,7 @@ function validateBackupObject(parsed: unknown): ClubBackupCheck {
   if (typeof obj.payload !== "object" || obj.payload === null || Array.isArray(obj.payload)) {
     return { ok: false, error: "The backup file is missing its club database payload. Nothing was changed." };
   }
-  const issues = validateClubDatabase(obj.payload);
+  const issues = validateClubDatabase(obj.payload, { verifyHistoryContinuity: true });
   if (issues.length > 0) {
     return {
       ok: false,
@@ -455,7 +455,7 @@ export function validateClubBackup(text: string): ClubBackupCheck {
 }
 
 export function createClubBackup(db: ClubDatabase, exportedAt: string = new Date().toISOString()): ClubBackupV2 {
-  const issues = validateClubDatabase(db);
+  const issues = validateClubDatabase(db, { verifyHistoryContinuity: true });
   if (issues.length > 0) {
     throw new Error(`Cannot create a backup from an invalid club database. ${describeIssues(issues)}`);
   }

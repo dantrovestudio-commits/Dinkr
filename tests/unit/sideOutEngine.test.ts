@@ -6,9 +6,11 @@ import {
   gamesNeeded,
   hasWonGame,
   isSideOutState,
+  isEngineHistoryContinuous,
   readEngineSession,
   reduceSideOut,
   snapshotFields,
+  validateSessionAgainstRules,
   type SideOutRules,
   type SideOutSession,
 } from '../../src/domain/scoring/sideOut';
@@ -291,5 +293,110 @@ describe('traditional side-out engine (M4)', () => {
     expect(readEngineSession({ ...session.current, positions: { A: [0, 0], B: [0, 1] } }, [])).toBeNull();
     expect(readEngineSession({ ...session.current, serverNumber: 2, initialServiceTurn: true }, [])).toBeNull();
     expect(readEngineSession(session.current, [{ bad: true }])).toBeNull();
+  });
+
+  it('accepts valid sessions and rejects progression that contradicts the rules', () => {
+    const inProgress = play(newSession(), 'B').session;
+    expect(validateSessionAgainstRules(inProgress, RULES)).toEqual([]);
+
+    const shortRules: SideOutRules = { targetScore: 3, winByTwo: false, bestOf: 3 };
+    let matchOver = playMany(newSession(), 'A', 3, shortRules);
+    matchOver = nextGame(matchOver, shortRules);
+    matchOver = playMany(matchOver, 'A', 3, shortRules);
+    expect(matchOver.current.gameStatus).toBe('match-over');
+    expect(validateSessionAgainstRules(matchOver, shortRules)).toEqual([]);
+
+    // A crafted match-over flag with too few games cannot stand in for the real condition.
+    const threeRules: SideOutRules = { targetScore: 3, winByTwo: false, bestOf: 3 };
+    const premature = {
+      current: {
+        ...createInitialState('A'),
+        score: { A: 3, B: 0 },
+        gameResults: [{ gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const }],
+        gameStatus: 'match-over' as const,
+        gameWinner: 'A' as const,
+        matchWinner: 'A' as const,
+      },
+      history: [],
+    };
+    expect(isSideOutState(premature.current)).toBe(true);
+    expect(validateSessionAgainstRules(premature, threeRules).length).toBeGreaterThan(0);
+
+    // A game cannot be "over" once the match itself should be over.
+    const shouldBeFinal = {
+      current: {
+        ...createInitialState('A'),
+        score: { A: 3, B: 0 },
+        gameResults: [
+          { gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const },
+          { gameNumber: 2, scoreA: 3, scoreB: 0, winner: 'A' as const },
+        ],
+        gameStatus: 'game-over' as const,
+        gameWinner: 'A' as const,
+        matchWinner: null,
+      },
+      history: [],
+    };
+    expect(isSideOutState(shouldBeFinal.current)).toBe(true);
+    expect(validateSessionAgainstRules(shouldBeFinal, shortRules).length).toBeGreaterThan(0);
+  });
+
+  it('rejects an in-progress score that already wins, and impossible game results', () => {
+    const winningScore = {
+      current: { ...createInitialState('A'), score: { A: 11, B: 0 } },
+      history: [],
+    };
+    expect(validateSessionAgainstRules(winningScore, RULES).some((message) => /still in progress/.test(message))).toBe(true);
+
+    const impossible = {
+      current: {
+        ...createInitialState('A'),
+        score: { A: 5, B: 0 },
+        gameResults: [{ gameNumber: 1, scoreA: 5, scoreB: 0, winner: 'A' as const }],
+        gameStatus: 'game-over' as const,
+        gameWinner: 'A' as const,
+      },
+      history: [],
+    };
+    expect(isSideOutState(impossible.current)).toBe(true);
+    expect(validateSessionAgainstRules(impossible, RULES).some((message) => /not a valid winning score/.test(message))).toBe(true);
+  });
+
+  it('accepts a high best-of session instead of imposing an arbitrary game cap', () => {
+    const rules: SideOutRules = { targetScore: 1, winByTwo: false, bestOf: 101 };
+    const gameResults = Array.from({ length: 51 }, (_, index) => ({
+      gameNumber: index + 1,
+      scoreA: 1,
+      scoreB: 0,
+      winner: 'A' as const,
+    }));
+    const state = {
+      ...createInitialState('A'),
+      score: { A: 1, B: 0 },
+      gameResults,
+      gameStatus: 'match-over' as const,
+      gameWinner: 'A' as const,
+      matchWinner: 'A' as const,
+    };
+    expect(isSideOutState(state)).toBe(true);
+    expect(validateSessionAgainstRules({ current: state, history: [] }, rules)).toEqual([]);
+  });
+
+  it('verifies that undo history is a continuous forward scoring chain', () => {
+    let session = play(newSession(), 'B').session;
+    session = play(session, 'A').session;
+    session = play(session, 'B').session;
+    expect(isEngineHistoryContinuous(session, RULES, 'doubles')).toBe(true);
+    expect(isEngineHistoryContinuous({ current: session.current, history: [] }, RULES, 'doubles')).toBe(true);
+
+    const injected = {
+      current: session.current,
+      history: [session.history[0], { ...session.history[1], score: { A: 7, B: 7 } }],
+    };
+    expect(isSideOutState(injected.history[1])).toBe(true);
+    expect(isEngineHistoryContinuous(injected, RULES, 'doubles')).toBe(false);
+
+    const badFirst = { current: session.current, history: [session.history[1], ...session.history.slice(2)] };
+    expect(isEngineHistoryContinuous(badFirst, RULES, 'doubles')).toBe(false);
   });
 });

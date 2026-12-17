@@ -23,6 +23,7 @@ import {
   reduceSideOut,
   snapshotFields,
   validateRules,
+  validateSessionAgainstRules,
   type ScoringAction,
   type SideOutEvent,
 } from "../scoring/sideOut";
@@ -34,8 +35,6 @@ import {
  * Every command returns a fully validated database and its audit entries are
  * written in the same document transaction.
  */
-
-const MAX_GAMES_STORED = 99;
 
 export function defaultRatingEligibility(category: MatchCategory): RatingEligibility {
   switch (category) {
@@ -187,6 +186,8 @@ export function startMatch(
   if (input.firstServer !== "A" && input.firstServer !== "B") {
     return commandFailed([commandIssue("firstServer", "Choose which side serves first.")]);
   }
+  const scoringIssues = validateScoringConfig(match.scoring);
+  if (scoringIssues.length > 0) return commandFailed(scoringIssues);
 
   const session = { current: createInitialState(input.firstServer), history: [] };
   const fields = snapshotFields(session, match.format);
@@ -263,9 +264,17 @@ export function scoreMatch(
       commandIssue("matchId", "The saved scoring state couldn't be read. Void the match or restore a backup."),
     ]);
   }
+  const beforeIssues = validateSessionAgainstRules(session, match.scoring);
+  if (beforeIssues.length > 0) {
+    return commandFailed(beforeIssues.map((message) => commandIssue("matchId", message)));
+  }
 
   const outcome = reduceSideOut(session, input.action, match.scoring, match.format);
   if (!outcome.ok) return commandFailed([commandIssue("action", outcome.error)]);
+  const afterIssues = validateSessionAgainstRules(outcome.session, match.scoring);
+  if (afterIssues.length > 0) {
+    return commandFailed(afterIssues.map((message) => commandIssue("matchId", message)));
+  }
 
   const fields = snapshotFields(outcome.session, match.format);
   const snapshots = db.liveMatchSnapshots.map((candidate, index) =>
@@ -314,10 +323,14 @@ export function completeMatch(
   if (!session) {
     return commandFailed([commandIssue("matchId", "The saved scoring state couldn't be read.")]);
   }
+  const ruleIssues = validateSessionAgainstRules(session, match.scoring);
+  if (ruleIssues.length > 0) {
+    return commandFailed(ruleIssues.map((message) => commandIssue("matchId", message)));
+  }
   if (session.current.gameStatus !== "match-over" || session.current.matchWinner === null) {
     return commandFailed([commandIssue("matchId", "The match hasn't reached its winning condition yet.")]);
   }
-  if (session.current.gameResults.length === 0 || session.current.gameResults.length > MAX_GAMES_STORED) {
+  if (session.current.gameResults.length === 0) {
     return commandFailed([commandIssue("matchId", "The recorded game count isn't valid.")]);
   }
 

@@ -257,6 +257,111 @@ export function currentServerNumber(state: SideOutState, format: MatchFormat): 1
   return format === "singles" ? 1 : state.serverNumber;
 }
 
+/**
+ * Independently checks a stored session against the configured rules. Used by
+ * commands so a crafted `match-over`/`game-over` flag can never stand in for
+ * the real winning condition.
+ */
+export function validateSessionAgainstRules(session: SideOutSession, rules: SideOutRules): string[] {
+  const issues: string[] = [...validateRules(rules)];
+  if (issues.length > 0) return issues;
+  const state = session.current;
+  const won = gamesWon(state);
+  const needed = gamesNeeded(rules.bestOf);
+  const leader: SideId = won.A >= won.B ? "A" : "B";
+  const leaderWins = Math.max(won.A, won.B);
+
+  if (state.gameResults.length > rules.bestOf) {
+    issues.push("More games were recorded than the best-of setting allows.");
+  }
+  state.gameResults.forEach((game, index) => {
+    const winnerScore = game.winner === "A" ? game.scoreA : game.scoreB;
+    const loserScore = game.winner === "A" ? game.scoreB : game.scoreA;
+    if (!hasWonGame(winnerScore, loserScore, rules)) {
+      issues.push(`Game ${index + 1} is not a valid winning score for the configured rules.`);
+    }
+  });
+
+  if (leaderWins >= needed) {
+    if (state.gameStatus !== "match-over" || state.matchWinner !== leader) {
+      issues.push("The recorded games already satisfy the match winning condition, but the match is not marked match-over.");
+    }
+  } else if (state.gameStatus === "match-over") {
+    issues.push("The match is marked match-over before the configured winning condition.");
+  }
+
+  if (state.gameStatus === "game-over" && state.gameWinner && won[state.gameWinner] >= needed) {
+    issues.push("A game is marked over although the match should already be over.");
+  }
+
+  if (
+    state.gameStatus === "in-progress" &&
+    (hasWonGame(state.score.A, state.score.B, rules) || hasWonGame(state.score.B, state.score.A, rules))
+  ) {
+    issues.push("The current game score already satisfies a winning condition but the game is still in progress.");
+  }
+
+  if (state.matchWinner !== null && state.matchWinner !== leader) {
+    issues.push("The match winner does not agree with the recorded game results.");
+  }
+  return issues;
+}
+
+function isGameStartState(state: SideOutState): boolean {
+  return (
+    state.gameResults.length === 0 &&
+    state.score.A === 0 &&
+    state.score.B === 0 &&
+    state.gameStatus === "in-progress" &&
+    state.serverNumber === 1 &&
+    state.serverIndex === 0 &&
+    state.initialServiceTurn &&
+    state.gameWinner === null &&
+    state.matchWinner === null &&
+    state.positions.A[0] === 0 &&
+    state.positions.A[1] === 1 &&
+    state.positions.B[0] === 0 &&
+    state.positions.B[1] === 1
+  );
+}
+
+function isOneActionAhead(
+  previous: SideOutState,
+  next: SideOutState,
+  rules: SideOutRules,
+  format: MatchFormat,
+): boolean {
+  const actions: ScoringAction[] = [
+    { type: "rally", winner: "A" },
+    { type: "rally", winner: "B" },
+    { type: "start-next-game" },
+  ];
+  return actions.some((action) => {
+    const outcome = reduceSideOut({ current: previous, history: [] }, action, rules, format);
+    return outcome.ok && JSON.stringify(outcome.session.current) === JSON.stringify(next);
+  });
+}
+
+/**
+ * A stored undo history must be a genuine forward scoring chain from the
+ * match's initial state to the current state. This keeps a crafted backup from
+ * injecting an unrelated (but individually valid) prior state for Undo.
+ */
+export function isEngineHistoryContinuous(
+  session: SideOutSession,
+  rules: SideOutRules,
+  format: MatchFormat,
+): boolean {
+  if (validateRules(rules).length > 0) return false;
+  if (session.history.length === 0) return true;
+  if (!isGameStartState(session.history[0])) return false;
+  const chain = [...session.history, session.current];
+  for (let index = 1; index < chain.length; index += 1) {
+    if (!isOneActionAhead(chain[index - 1], chain[index], rules, format)) return false;
+  }
+  return true;
+}
+
 // ————— Storage guards (the snapshot stores this state as JSON) —————
 
 function isRecord(value: unknown): value is Record<string, unknown> {

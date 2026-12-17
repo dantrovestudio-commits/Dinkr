@@ -4,11 +4,19 @@ import {
   type ClubDatabase,
   type TournamentSnapshotPayload,
 } from "./types";
-import { isSideOutState } from "./scoring/sideOut";
+import { isEngineHistoryContinuous, isSideOutState, readEngineSession } from "./scoring/sideOut";
 
 export interface ValidationIssue {
   path: string;
   message: string;
+}
+
+export interface ValidationOptions {
+  /**
+   * Replays the stored undo history against the match rules. Used on load and
+   * for backup import/export, where the data was not produced by this session.
+   */
+  verifyHistoryContinuity?: boolean;
 }
 
 /**
@@ -504,7 +512,7 @@ function bracketReferenceCycle(
  * and independent of browser storage. Used on load, before save, and for
  * every backup before anything is changed.
  */
-export function validateClubDatabase(value: unknown): ValidationIssue[] {
+export function validateClubDatabase(value: unknown, options: ValidationOptions = {}): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   if (!isObj(value)) return [{ path: "", message: "Club database must be an object." }];
   if (value.schemaVersion !== CLUB_SCHEMA_VERSION) {
@@ -670,6 +678,18 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
       const expectedServerNumber = m?.format === "singles" ? 1 : engine.serverNumber;
       if (s.serverNumber !== expectedServerNumber) {
         issues.push({ path: `liveMatchSnapshots[${i}].serverNumber`, message: "server number must match the scoring engine state." });
+      }
+      if (m?.format === "singles" && engine.serverIndex !== 0) {
+        issues.push({ path: `liveMatchSnapshots[${i}].engineState.serverIndex`, message: "singles has one server and must use player index 0." });
+      }
+      if (options.verifyHistoryContinuity && m) {
+        const session = readEngineSession(engine, s.undoHistory);
+        if (session && !isEngineHistoryContinuous(session, m.scoring, m.format)) {
+          issues.push({
+            path: `liveMatchSnapshots[${i}].undoHistory`,
+            message: "undo history is not a continuous scoring sequence for this match.",
+          });
+        }
       }
     }
   });
