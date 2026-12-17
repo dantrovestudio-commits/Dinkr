@@ -43,25 +43,24 @@ export function preserveUnreadableLegacyLive(storageArg?: StorageLike): boolean 
     if (raw === null) return true;
     const base = storage.getItem(LEGACY_LIVE_RESCUE_KEY);
     if (base === raw) return true;
-    let key: string;
+    let key: string | null = null;
     if (base === null) {
       key = LEGACY_LIVE_RESCUE_KEY;
     } else {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       let suffix = 0;
-      let reserved = false;
       // Bounded search for a verified-unused slot. A failed read throws out of
       // this function and aborts; an occupied slot is never reused.
       for (let attempt = 0; attempt < 100; attempt += 1) {
-        key = `${LEGACY_LIVE_RESCUE_KEY}.${stamp}${suffix === 0 ? "" : `-${suffix}`}`;
+        const candidate = `${LEGACY_LIVE_RESCUE_KEY}.${stamp}${suffix === 0 ? "" : `-${suffix}`}`;
         suffix += 1;
-        if (storage.getItem(key) === null) {
-          reserved = true;
+        if (storage.getItem(candidate) === null) {
+          key = candidate;
           break;
         }
       }
-      if (!reserved) return false;
     }
+    if (key === null) return false;
     storage.setItem(key, raw);
     return storage.getItem(key) === raw;
   } catch {
