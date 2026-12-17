@@ -7,6 +7,7 @@ import {
   CLUB_RESCUE_KEY,
   LEGACY_FORMAT_ERROR,
   RESTORE_SAFETY_KEY,
+  RESTORE_SAFETY_PENDING_PREFIX,
   applyClubBackup,
   createClubBackup,
   loadClubState,
@@ -534,7 +535,7 @@ describe('format-2 backup envelope and restore', () => {
     expect(store.getItem(RESTORE_SAFETY_KEY)).not.toBeNull();
   });
 
-  it('refuses to proceed when the safety copy cannot be verified, changing nothing', () => {
+  it('stops before replacing primary data when the canonical safety publish fails, preserving the old safety and the verified staging copy (L-2)', () => {
     const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
     store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
 
@@ -545,10 +546,227 @@ describe('format-2 backup envelope and restore', () => {
     store.failNextSetKey = RESTORE_SAFETY_KEY;
     const applied = applyClubBackup(check.backup, store);
     expect(applied.ok).toBe(false);
-    expect(applied.safetyCopyKept).toBe(false);
+    // A verified pre-restore copy exists at the staging key, so it is kept —
+    // but it was not published over the previous canonical safety copy.
+    expect(applied.safetyCopyKept).toBe(true);
+    expect(applied.safetyCopyPublished).toBe(false);
+    expect(applied.safetyCopyKey).toMatch(new RegExp(`^${RESTORE_SAFETY_PENDING_PREFIX}`));
+    expect(applied.primaryState).toBe('unchanged');
     expect(applied.error).toMatch(/safety copy/i);
     expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
     expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    const staging = JSON.parse(store.getItem(applied.safetyCopyKey!)!);
+    expect(staging.raw).toBe(previousRaw);
+  });
+
+  it('stops when the staging safety slot cannot be read, changing no keys (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const before = store.snapshot();
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    const stagingKey = `${RESTORE_SAFETY_PENDING_PREFIX}stage-unreadable`;
+    store.failNextGetKey = stagingKey;
+    const applied = applyClubBackup(check.backup, store, { createStagingSuffix: () => 'stage-unreadable' });
+    expect(applied.ok).toBe(false);
+    expect(applied.safetyCopyKept).toBe(false);
+    expect(applied.primaryState).toBe('unchanged');
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it('stops when the staging safety write fails, leaving primary and previous safety intact (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    const stagingKey = `${RESTORE_SAFETY_PENDING_PREFIX}stage-write-fail`;
+    store.failNextSetKey = stagingKey;
+    const applied = applyClubBackup(check.backup, store, { createStagingSuffix: () => 'stage-write-fail' });
+    expect(applied.ok).toBe(false);
+    expect(applied.safetyCopyKept).toBe(false);
+    expect(applied.error).toMatch(/previous safety copy was not replaced/);
+    expect(applied.error).not.toMatch(/nothing was changed/);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    expect(store.getItem(stagingKey)).toBeNull();
+  });
+
+  it('stops when the staging safety copy cannot be verified, preserving prior copies (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    const stagingKey = `${RESTORE_SAFETY_PENDING_PREFIX}stage-tampered`;
+    let stagingReads = 0;
+    const tampering: StorageLike = {
+      getItem(key) {
+        if (key === stagingKey) {
+          stagingReads += 1;
+          if (stagingReads >= 2) return '__tampered__';
+        }
+        return store.getItem(key);
+      },
+      setItem(key, value) {
+        store.setItem(key, value);
+      },
+      removeItem(key) {
+        store.removeItem(key);
+      },
+    };
+    const applied = applyClubBackup(check.backup, tampering, { createStagingSuffix: () => 'stage-tampered' });
+    expect(applied.ok).toBe(false);
+    expect(applied.safetyCopyKept).toBe(false);
+    expect(applied.error).toMatch(/could not be created and verified/);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    // The unverified staging value is preserved for inspection, never deleted blindly.
+    expect(store.getItem(stagingKey)).not.toBeNull();
+  });
+
+  it('preserves the verified staging copy when canonical publication read-back fails (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    let canonicalReads = 0;
+    const tampering: StorageLike = {
+      getItem(key) {
+        if (key === RESTORE_SAFETY_KEY) {
+          canonicalReads += 1;
+          if (canonicalReads === 2) return '__tampered__';
+        }
+        return store.getItem(key);
+      },
+      setItem(key, value) {
+        store.setItem(key, value);
+      },
+      removeItem(key) {
+        store.removeItem(key);
+      },
+    };
+    const applied = applyClubBackup(check.backup, tampering, { createStagingSuffix: () => 'stage-publish-tampered' });
+    expect(applied.ok).toBe(false);
+    expect(applied.safetyCopyPublished).toBe(false);
+    expect(applied.safetyCopyKey).toBe(`${RESTORE_SAFETY_PENDING_PREFIX}stage-publish-tampered`);
+    expect(applied.primaryState).toBe('unchanged');
+    expect(store.getItem(CLUB_DB_KEY)).toBe(previousRaw);
+    // Publish rollback restored the previous canonical safety value exactly.
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    const staging = JSON.parse(store.getItem(applied.safetyCopyKey!)!);
+    expect(staging.raw).toBe(previousRaw);
+  });
+
+  it('never replaces the previous verified safety copy until a successive restore fully verifies (L-2)', () => {
+    const originalRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: originalRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+
+    const first = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'First')))));
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const applied1 = applyClubBackup(first.backup, store);
+    expect(applied1.ok).toBe(true);
+    const safety1Raw = store.getItem(RESTORE_SAFETY_KEY)!;
+    expect(JSON.parse(safety1Raw).raw).toBe(originalRaw);
+
+    const second = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p3', 'Second')))));
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    const firstRaw = store.getItem(CLUB_DB_KEY)!;
+    store.failNextSetKey = `${RESTORE_SAFETY_PENDING_PREFIX}stage-seq-fail`;
+    const failed2 = applyClubBackup(second.backup, store, { createStagingSuffix: () => 'stage-seq-fail' });
+    expect(failed2.ok).toBe(false);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(firstRaw);
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe(safety1Raw);
+
+    const applied2 = applyClubBackup(second.backup, store);
+    expect(applied2.ok).toBe(true);
+    expect(JSON.parse(store.getItem(RESTORE_SAFETY_KEY)!).raw).toBe(firstRaw);
+    expect(JSON.parse(store.getItem(CLUB_DB_KEY)!).players[0].id).toBe('p3');
+  });
+
+  it('reports uncertain primary state and keeps the safety copy when replacement rollback fails (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw });
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    let primarySets = 0;
+    const failingRollback: StorageLike = {
+      getItem(key) {
+        return store.getItem(key);
+      },
+      setItem(key, value) {
+        if (key === CLUB_DB_KEY) {
+          primarySets += 1;
+          if (primarySets <= 2) throw new Error('primary write blocked');
+        }
+        store.setItem(key, value);
+      },
+      removeItem(key) {
+        store.removeItem(key);
+      },
+    };
+    const applied = applyClubBackup(check.backup, failingRollback);
+    expect(applied.ok).toBe(false);
+    expect(applied.rolledBack).toBe(false);
+    expect(applied.primaryState).toBe('uncertain');
+    expect(applied.safetyCopyKept).toBe(true);
+    expect(applied.error).toMatch(/could not be restored automatically/);
+    expect(JSON.parse(store.getItem(RESTORE_SAFETY_KEY)!).raw).toBe(previousRaw);
+  });
+
+  it('detects a concurrent primary change after staging and does not overwrite it (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    const concurrentRaw = JSON.stringify(dbWithPlayer(makePlayer('p9', 'Concurrent')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    const concurrent: StorageLike = {
+      getItem(key) {
+        return store.getItem(key);
+      },
+      setItem(key, value) {
+        store.setItem(key, value);
+        if (key.startsWith(RESTORE_SAFETY_PENDING_PREFIX)) store.setItem(CLUB_DB_KEY, concurrentRaw);
+      },
+      removeItem(key) {
+        store.removeItem(key);
+      },
+    };
+    const applied = applyClubBackup(check.backup, concurrent, { createStagingSuffix: () => 'stage-concurrent' });
+    expect(applied.ok).toBe(false);
+    expect(applied.primaryState).toBe('unchanged');
+    expect(applied.safetyCopyPublished).toBe(false);
+    expect(store.getItem(CLUB_DB_KEY)).toBe(concurrentRaw);
+    expect(store.getItem(RESTORE_SAFETY_KEY)).toBe('{"old":"safety"}');
+    expect(JSON.parse(store.getItem(applied.safetyCopyKey!)!).raw).toBe(previousRaw);
+  });
+
+  it('stops before any write when the previous safety copy cannot be read (L-2)', () => {
+    const previousRaw = JSON.stringify(dbWithPlayer(makePlayer('p1', 'Original')));
+    store = memoryStorage({ [CLUB_DB_KEY]: previousRaw, [RESTORE_SAFETY_KEY]: '{"old":"safety"}' });
+    const before = store.snapshot();
+    const check = validateClubBackup(JSON.stringify(backupFor(dbWithPlayer(makePlayer('p2', 'Replacement')))));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    store.failNextGetKey = RESTORE_SAFETY_KEY;
+    const applied = applyClubBackup(check.backup, store);
+    expect(applied.ok).toBe(false);
+    expect(applied.safetyCopyKept).toBe(false);
+    expect(applied.primaryState).toBe('unchanged');
+    expect(store.snapshot()).toEqual(before);
   });
 
   it('never touches legacy v1 keys during restore', () => {

@@ -520,6 +520,8 @@ export function summarizeClubBackup(backup: ClubBackupV2): ClubBackupSummary {
   };
 }
 
+export const RESTORE_SAFETY_PENDING_PREFIX = `${RESTORE_SAFETY_KEY}.pending.`;
+
 export interface RestoreSafetyCopy {
   createdAt: string;
   key: string;
@@ -527,31 +529,111 @@ export interface RestoreSafetyCopy {
   raw: string | null;
 }
 
+/**
+ * Outcome of applying a backup. `safetyCopyKept` means a *verified* copy of
+ * the exact pre-restore primary document exists on this device — either at
+ * the canonical safety key (`safetyCopyKey === RESTORE_SAFETY_KEY` when
+ * `safetyCopyPublished`) or at a preserved staging key. `primaryState`
+ * describes the canonical club document, never an inference:
+ * - "unchanged": the primary document was not replaced;
+ * - "replaced": the restore succeeded and was read back verified;
+ * - "rolled-back": replacement failed and the exact previous raw was restored+verified;
+ * - "uncertain": rollback could not be confirmed, so no claim is made.
+ */
 export interface ApplyBackupResult {
   ok: boolean;
   error?: string;
   db?: ClubDatabase;
   safetyCopyKept: boolean;
   rolledBack?: boolean;
+  safetyCopyKey?: string | null;
+  safetyCopyPublished?: boolean;
+  primaryState?: "unchanged" | "replaced" | "rolled-back" | "uncertain";
+}
+
+function safetyEnvelopeMatches(raw: string, expectedRaw: string | null): boolean {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    if (parsed.key !== CLUB_DB_KEY) return false;
+    if (parsed.existed !== (expectedRaw !== null)) return false;
+    if (parsed.raw !== expectedRaw) return false;
+    if (typeof parsed.createdAt !== "string" || Number.isNaN(Date.parse(parsed.createdAt))) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Writes a brand-new key and verifies it. Caller must have confirmed the key is unused. */
+function writeNewKeyVerified(
+  storage: StorageLike,
+  key: string,
+  value: string,
+  verify?: (raw: string) => boolean,
+): { ok: true } | { ok: false; error: string } {
+  try {
+    storage.setItem(key, value);
+  } catch (error) {
+    return { ok: false, error: errorText(error) };
+  }
+  const readBack = safeGet(storage, key);
+  if (!readBack.ok) return { ok: false, error: `The copy at ${key} could not be verified after writing. ${readBack.error}` };
+  if (readBack.raw !== value || (verify && !verify(value))) {
+    return { ok: false, error: `The copy at ${key} could not be verified after writing.` };
+  }
+  return { ok: true };
 }
 
 /**
- * Applies a previously validated format-2 backup:
+ * Applies a previously validated format-2 backup as a staged transaction:
  * 1. Re-validates envelope and payload without changing anything.
- * 2. Writes and verifies a safety copy of the current raw document.
- * 3. Replaces the single club document, then reads it back and validates it.
- * 4. On any failure restores the exact previous raw value and reports the
- *    outcome honestly (no multi-key atomicity is claimed).
+ * 2. Reads the exact current raw document and the previous safety copy.
+ * 3. Writes and fully verifies a NEW safety copy at a unique staging key,
+ *    leaving the previous canonical safety copy untouched.
+ * 4. Publishes the verified copy to the canonical safety key (with rollback
+ *    of that key to the previous safety copy on failure) and re-verifies it.
+ *    The previous safety copy is replaced only at this point.
+ * 5. Only then replaces the single club document, reads it back, and validates it.
+ * 6. On any replacement failure restores the exact previous raw value and
+ *    reports the actual state (no multi-key atomicity is claimed).
+ * A verified staging copy is never deleted when publication fails.
  */
-export function applyClubBackup(backup: ClubBackupV2, storageArg?: StorageLike): ApplyBackupResult {
+export function applyClubBackup(
+  backup: ClubBackupV2,
+  storageArg?: StorageLike,
+  options?: { createStagingSuffix?: () => string; maxStagingCandidates?: number },
+): ApplyBackupResult {
   const check = validateBackupObject(backup);
-  if (!check.ok) return { ok: false, error: check.error, safetyCopyKept: false };
+  if (!check.ok) return { ok: false, error: check.error, safetyCopyKept: false, safetyCopyKey: null, primaryState: "unchanged" };
 
   const storage = resolveStorage(storageArg);
-  if (!storage) return { ok: false, error: "Local storage isn't available in this browser.", safetyCopyKept: false };
+  if (!storage) {
+    return {
+      ok: false,
+      error: "Local storage isn't available in this browser.",
+      safetyCopyKept: false,
+      safetyCopyKey: null,
+      primaryState: "unchanged",
+    };
+  }
 
   const before = safeGet(storage, CLUB_DB_KEY);
-  if (!before.ok) return { ok: false, error: before.error, safetyCopyKept: false };
+  if (!before.ok) {
+    return { ok: false, error: before.error, safetyCopyKept: false, safetyCopyKey: null, primaryState: "unchanged" };
+  }
+
+  const previousSafety = safeGet(storage, RESTORE_SAFETY_KEY);
+  if (!previousSafety.ok) {
+    return {
+      ok: false,
+      error: `Couldn't read the existing safety copy, so the restore was stopped before changing anything. Your current club database is unchanged. ${previousSafety.error}`,
+      safetyCopyKept: false,
+      safetyCopyKey: null,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+    };
+  }
 
   const safety: RestoreSafetyCopy = {
     createdAt: new Date().toISOString(),
@@ -560,16 +642,114 @@ export function applyClubBackup(backup: ClubBackupV2, storageArg?: StorageLike):
     raw: before.raw,
   };
   const safetyRaw = JSON.stringify(safety);
-  try {
-    storage.setItem(RESTORE_SAFETY_KEY, safetyRaw);
-    if (storage.getItem(RESTORE_SAFETY_KEY) !== safetyRaw) {
-      return { ok: false, error: "Couldn't verify the safety copy, so nothing was changed.", safetyCopyKept: false };
+
+  // Stage the new safety copy at a verified-unused key. The previous canonical
+  // safety copy is not touched in this phase.
+  const maxCandidates = Math.max(1, Math.floor(options?.maxStagingCandidates ?? 10));
+  const makeSuffix =
+    options?.createStagingSuffix ??
+    (() => {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const token =
+        typeof globalThis.crypto !== "undefined" && "randomUUID" in globalThis.crypto
+          ? globalThis.crypto.randomUUID()
+          : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      return `${stamp}-${token}`.replace(/[^A-Za-z0-9.-]/g, "-");
+    });
+
+  let stagingKey: string | null = null;
+  for (let attempt = 0; attempt < maxCandidates; attempt += 1) {
+    const candidate = `${RESTORE_SAFETY_PENDING_PREFIX}${makeSuffix()}`;
+    const existing = safeGet(storage, candidate);
+    if (!existing.ok) {
+      return {
+        ok: false,
+        error: `Couldn't check whether a staging safety slot was free, so the restore was stopped. Your current club database and previous safety copy were not changed. ${existing.error}`,
+        safetyCopyKept: false,
+        safetyCopyKey: null,
+        safetyCopyPublished: false,
+        primaryState: "unchanged",
+      };
     }
-  } catch (error) {
+    if (existing.raw === null) {
+      stagingKey = candidate;
+      break;
+    }
+  }
+  if (stagingKey === null) {
     return {
       ok: false,
-      error: `Couldn't create the safety copy, so nothing was changed. ${errorText(error)}`,
+      error: "Couldn't find an unused staging slot for the safety copy, so the restore was stopped. Your current club database and previous safety copy were not changed.",
       safetyCopyKept: false,
+      safetyCopyKey: null,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+    };
+  }
+
+  const staged = writeNewKeyVerified(storage, stagingKey, safetyRaw, (raw) => safetyEnvelopeMatches(raw, before.raw));
+  if (!staged.ok) {
+    return {
+      ok: false,
+      error: `A safety copy of your current database could not be created and verified, so the restore was stopped. Your current club database is unchanged and your previous safety copy was not replaced. Unverified staging copy (if any) was left at ${stagingKey}. ${staged.error}`,
+      safetyCopyKept: false,
+      safetyCopyKey: null,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+    };
+  }
+
+  // The primary document must still be the exact value we are about to protect.
+  const stillBeforePublish = safeGet(storage, CLUB_DB_KEY);
+  if (!stillBeforePublish.ok || stillBeforePublish.raw !== before.raw) {
+    return {
+      ok: false,
+      error: `The club database changed on this device while the restore was being prepared, so the restore was stopped before replacing it. A verified safety copy of the database as it was when this restore started is kept at ${stagingKey}; your previous safety copy was not replaced. Review the current database and try the restore again.`,
+      safetyCopyKept: true,
+      safetyCopyKey: stagingKey,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+    };
+  }
+
+  // Publish to the canonical key. On failure replaceDocumentVerified restores
+  // the exact previous canonical safety value (or its absence) and verifies it;
+  // the verified staging copy is preserved regardless.
+  const published = replaceDocumentVerified(storage, RESTORE_SAFETY_KEY, safetyRaw, previousSafety.raw, (raw) =>
+    safetyEnvelopeMatches(raw, before.raw),
+  );
+  if (!published.ok) {
+    return {
+      ok: false,
+      error: published.rolledBack
+        ? `The verified safety copy could not be published to the usual safety slot, so the restore was stopped. Your current club database is unchanged and your previous safety copy was kept; the new verified safety copy is also kept at ${stagingKey}. ${published.error}`
+        : `The safety copy could not be published as verified, so the restore was stopped. Your current club database is unchanged. A verified copy of the pre-restore database is kept at ${stagingKey}, and the usual safety slot could not be restored automatically. ${published.error}`,
+      safetyCopyKept: true,
+      safetyCopyKey: stagingKey,
+      safetyCopyPublished: false,
+      primaryState: "unchanged",
+      rolledBack: published.rolledBack,
+    };
+  }
+  // Published and verified: the staging duplicate is now optional. Its removal
+  // is best-effort and never fails an otherwise-safe restore.
+  try {
+    storage.removeItem(stagingKey);
+    // Ignore a leftover duplicate; the canonical copy is the verified one.
+    void safeGet(storage, stagingKey);
+  } catch {
+    // Leave the duplicate in place rather than risking a verified copy.
+  }
+
+  const stillBeforeReplace = safeGet(storage, CLUB_DB_KEY);
+  if (!stillBeforeReplace.ok || stillBeforeReplace.raw !== before.raw) {
+    return {
+      ok: false,
+      error: `The club database changed on this device while the restore was being prepared, so the restore was stopped before replacing it. The safety copy at ${RESTORE_SAFETY_KEY} holds the database as it was when this restore started. Review the current database and try the restore again.`,
+      safetyCopyKept: true,
+      safetyCopyKey: RESTORE_SAFETY_KEY,
+      safetyCopyPublished: true,
+      primaryState: "unchanged",
     };
   }
 
@@ -587,9 +767,12 @@ export function applyClubBackup(backup: ClubBackupV2, storageArg?: StorageLike):
     return {
       ok: false,
       error: replaced.rolledBack
-        ? "The restore failed. Your previous club database was put back completely."
-        : "The restore failed and the previous club database could not be restored automatically. The safety copy is kept on this device.",
+        ? "The restore failed. Your previous club database was put back completely, and a verified safety copy of it is kept on this device."
+        : "The restore failed and the previous club database could not be restored automatically. A verified safety copy of the previous database is kept on this device so it can be recovered.",
       safetyCopyKept: true,
+      safetyCopyKey: RESTORE_SAFETY_KEY,
+      safetyCopyPublished: true,
+      primaryState: replaced.rolledBack ? "rolled-back" : "uncertain",
       rolledBack: replaced.rolledBack,
     };
   }
@@ -601,12 +784,15 @@ export function applyClubBackup(backup: ClubBackupV2, storageArg?: StorageLike):
     return {
       ok: false,
       error: rolledBack
-        ? "The restore could not be verified. Your previous club database was put back completely."
-        : "The restore could not be verified and automatic rollback was incomplete. The safety copy is kept on this device.",
+        ? "The restore could not be verified. Your previous club database was put back completely, and a verified safety copy of it is kept on this device."
+        : "The restore could not be verified and automatic rollback was incomplete. A verified safety copy of the previous database is kept on this device so it can be recovered.",
       safetyCopyKept: true,
+      safetyCopyKey: RESTORE_SAFETY_KEY,
+      safetyCopyPublished: true,
+      primaryState: rolledBack ? "rolled-back" : "uncertain",
       rolledBack,
     };
   }
   const db = JSON.parse(saved.raw) as ClubDatabase;
-  return { ok: true, db, safetyCopyKept: true };
+  return { ok: true, db, safetyCopyKept: true, safetyCopyKey: RESTORE_SAFETY_KEY, safetyCopyPublished: true, primaryState: "replaced" };
 }
