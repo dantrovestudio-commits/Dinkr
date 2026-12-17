@@ -290,7 +290,7 @@ describe('traditional side-out engine (M4)', () => {
     expect(readEngineSession(session.current, session.history)).toEqual(session);
     expect(readEngineSession({ ...session.current, version: 99 }, [])).toBeNull();
     expect(readEngineSession({ ...session.current, score: { A: -1, B: 0 } }, [])).toBeNull();
-    expect(readEngineSession({ ...session.current, positions: { A: [0, 0], B: [0, 1] } }, [])).toBeNull();
+    expect(readEngineSession({ ...session.current, positions: { A: [2, 0], B: [0, 1] } }, [])).toBeNull();
     expect(readEngineSession({ ...session.current, serverNumber: 2, initialServiceTurn: true }, [])).toBeNull();
     expect(readEngineSession(session.current, [{ bad: true }])).toBeNull();
   });
@@ -398,5 +398,70 @@ describe('traditional side-out engine (M4)', () => {
 
     const badFirst = { current: session.current, history: [session.history[1], ...session.history.slice(2)] };
     expect(isEngineHistoryContinuous(badFirst, RULES, 'doubles')).toBe(false);
+  });
+
+  it('requires the displayed score to match the last recorded game once a game is over', () => {
+    const rules: SideOutRules = { targetScore: 3, winByTwo: false, bestOf: 3 };
+    const game = { gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const };
+
+    const mismatched = {
+      current: {
+        ...createInitialState('A'),
+        score: { A: 7, B: 7 },
+        gameResults: [game],
+        gameStatus: 'game-over' as const,
+        gameWinner: 'A' as const,
+      },
+      history: [],
+    };
+    expect(isSideOutState(mismatched.current)).toBe(true);
+    expect(validateSessionAgainstRules(mismatched, rules).some((m) => /displayed score/.test(m))).toBe(true);
+
+    const matching = { current: { ...mismatched.current, score: { A: 3, B: 0 } }, history: [] };
+    expect(validateSessionAgainstRules(matching, rules)).toEqual([]);
+
+    const matchOverMismatch = {
+      current: {
+        ...createInitialState('A'),
+        score: { A: 9, B: 9 },
+        gameResults: [game, { ...game, gameNumber: 2 }],
+        gameStatus: 'match-over' as const,
+        gameWinner: 'A' as const,
+        matchWinner: 'A' as const,
+      },
+      history: [],
+    };
+    expect(isSideOutState(matchOverMismatch.current)).toBe(true);
+    expect(validateSessionAgainstRules(matchOverMismatch, rules).some((m) => /displayed score/.test(m))).toBe(true);
+
+    const matchOverValid = { ...matchOverMismatch, current: { ...matchOverMismatch.current, score: { A: 3, B: 0 } } };
+    expect(validateSessionAgainstRules(matchOverValid, rules)).toEqual([]);
+  });
+
+  it('uses only player index 0 for singles court positions', () => {
+    const rules: SideOutRules = { targetScore: 3, winByTwo: false, bestOf: 3 };
+    const initial = createInitialState('A', 'singles');
+    expect(initial.positions).toEqual({ A: [0, 0], B: [0, 0] });
+
+    let session: SideOutSession = { current: initial, history: [] };
+    session = play(session, 'B', rules, 'singles').session;
+    expect(session.current.positions).toEqual({ A: [0, 0], B: [0, 0] });
+    expect(validateSessionAgainstRules(session, rules, 'singles')).toEqual([]);
+
+    const invalidSingles = {
+      current: { ...session.current, positions: { A: [0, 1] as [number, number], B: [0, 0] as [number, number] } },
+      history: [],
+    };
+    expect(
+      validateSessionAgainstRules(invalidSingles, rules, 'singles').some((m) => /Singles court positions/.test(m)),
+    ).toBe(true);
+
+    const invalidDoubles = {
+      current: { ...createInitialState('A'), positions: { A: [0, 0] as [number, number], B: [0, 1] as [number, number] } },
+      history: [],
+    };
+    expect(
+      validateSessionAgainstRules(invalidDoubles, rules, 'doubles').some((m) => /Doubles court positions/.test(m)),
+    ).toBe(true);
   });
 });

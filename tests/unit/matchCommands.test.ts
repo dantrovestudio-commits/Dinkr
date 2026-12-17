@@ -312,8 +312,37 @@ describe('match commands (M4)', () => {
     expect(JSON.stringify(craftedDb)).toBe(before);
   });
 
-  it('refuses to start another game when the stored games already decide the match', () => {
+  it('cannot complete when the displayed score disagrees with the recorded games', () => {
     const { db, matchId } = startedMatch();
+    const snapshot = db.liveMatchSnapshots[0];
+    const session = readEngineSession(snapshot.engineState, snapshot.undoHistory)!;
+    const crafted = {
+      ...session.current,
+      score: { A: 9, B: 9 },
+      gameResults: [
+        { gameNumber: 1, scoreA: 3, scoreB: 0, winner: 'A' as const },
+        { gameNumber: 2, scoreA: 3, scoreB: 0, winner: 'A' as const },
+      ],
+      gameStatus: 'match-over' as const,
+      gameWinner: 'A' as const,
+      matchWinner: 'A' as const,
+    };
+    const craftedDb: ClubDatabase = {
+      ...db,
+      liveMatchSnapshots: [
+        { ...snapshot, score: { A: 9, B: 9 }, engineState: crafted as unknown as typeof snapshot.engineState, undoHistory: [] },
+      ],
+    };
+    // Structurally valid and mirrored, but the score contradicts the games.
+    expect(validateClubDatabase(craftedDb)).toEqual([]);
+
+    const outcome = completeMatch(craftedDb, { matchId }, ctx());
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.issues.some((issue) => /displayed score/.test(issue.message))).toBe(true);
+  });
+
+  it('refuses to start another game when the stored games already decide the match', () => {    const { db, matchId } = startedMatch();
     const snapshot = db.liveMatchSnapshots[0];
     const session = readEngineSession(snapshot.engineState, snapshot.undoHistory)!;
     const crafted = {
@@ -369,6 +398,22 @@ describe('match commands (M4)', () => {
       liveMatchSnapshots: [{ ...snapshot, engineState: crafted as unknown as typeof snapshot.engineState }],
     };
     expect(validateClubDatabase(craftedDb).some((issue) => /singles has one server/.test(issue.message))).toBe(true);
+
+    const badPositions: ClubDatabase = {
+      ...started.db,
+      liveMatchSnapshots: [
+        {
+          ...snapshot,
+          engineState: {
+            ...session.current,
+            positions: { A: [0, 1], B: [0, 1] },
+          } as unknown as typeof snapshot.engineState,
+        },
+      ],
+    };
+    expect(
+      validateClubDatabase(badPositions).some((issue) => /singles court positions/.test(issue.message)),
+    ).toBe(true);
   });
 
   it('rejects an injected undo-history state during load validation', () => {
@@ -391,5 +436,7 @@ describe('match commands (M4)', () => {
         /continuous scoring sequence/.test(issue.message),
       ),
     ).toBe(true);
+    // External backup entry point applies the same strict check.
+    expect(() => createClubBackup(injected, '2026-12-16T12:00:00.000Z')).toThrow(/continuous scoring sequence/);
   });
 });

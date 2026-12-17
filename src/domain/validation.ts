@@ -679,8 +679,23 @@ export function validateClubDatabase(value: unknown, options: ValidationOptions 
       if (s.serverNumber !== expectedServerNumber) {
         issues.push({ path: `liveMatchSnapshots[${i}].serverNumber`, message: "server number must match the scoring engine state." });
       }
-      if (m?.format === "singles" && engine.serverIndex !== 0) {
-        issues.push({ path: `liveMatchSnapshots[${i}].engineState.serverIndex`, message: "singles has one server and must use player index 0." });
+      if (m?.format === "singles") {
+        if (engine.serverIndex !== 0) {
+          issues.push({ path: `liveMatchSnapshots[${i}].engineState.serverIndex`, message: "singles has one server and must use player index 0." });
+        }
+        const positionsReferenceOnlyPlayerZero = (["A", "B"] as const).every(
+          (side) => engine.positions[side][0] === 0 && engine.positions[side][1] === 0,
+        );
+        if (!positionsReferenceOnlyPlayerZero) {
+          issues.push({ path: `liveMatchSnapshots[${i}].engineState.positions`, message: "singles court positions must reference only player index 0." });
+        }
+      } else if (m) {
+        for (const side of ["A", "B"] as const) {
+          const [right, left] = engine.positions[side];
+          if (right === left) {
+            issues.push({ path: `liveMatchSnapshots[${i}].engineState.positions`, message: "doubles court positions must reference two different players." });
+          }
+        }
       }
       if (options.verifyHistoryContinuity && m) {
         const session = readEngineSession(engine, s.undoHistory);

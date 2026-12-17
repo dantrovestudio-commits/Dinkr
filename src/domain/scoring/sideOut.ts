@@ -102,7 +102,7 @@ export function validateRules(rules: SideOutRules): string[] {
   return issues;
 }
 
-export function createInitialState(serving: SideId): SideOutState {
+export function createInitialState(serving: SideId, format: MatchFormat = "doubles"): SideOutState {
   return {
     version: SIDE_OUT_ENGINE_VERSION,
     score: { A: 0, B: 0 },
@@ -110,12 +110,19 @@ export function createInitialState(serving: SideId): SideOutState {
     serverNumber: 1,
     serverIndex: 0,
     initialServiceTurn: true,
-    positions: { A: [0, 1], B: [0, 1] },
+    positions: startPositions(format),
     gameResults: [],
     gameStatus: "in-progress",
     gameWinner: null,
     matchWinner: null,
   };
+}
+
+/** Singles have one player per side, so both court slots reference index 0. */
+function startPositions(format: MatchFormat): { A: CourtPositions; B: CourtPositions } {
+  return format === "singles"
+    ? { A: [0, 0], B: [0, 0] }
+    : { A: [0, 1], B: [0, 1] };
 }
 
 export function hasWonGame(score: number, opponentScore: number, rules: SideOutRules): boolean {
@@ -184,7 +191,7 @@ export function reduceSideOut(
       serverNumber: 1,
       serverIndex: 0,
       initialServiceTurn: true,
-      positions: { A: [0, 1], B: [0, 1] },
+      positions: startPositions(format),
       gameStatus: "in-progress",
       gameWinner: null,
     };
@@ -262,7 +269,11 @@ export function currentServerNumber(state: SideOutState, format: MatchFormat): 1
  * commands so a crafted `match-over`/`game-over` flag can never stand in for
  * the real winning condition.
  */
-export function validateSessionAgainstRules(session: SideOutSession, rules: SideOutRules): string[] {
+export function validateSessionAgainstRules(
+  session: SideOutSession,
+  rules: SideOutRules,
+  format?: MatchFormat,
+): string[] {
   const issues: string[] = [...validateRules(rules)];
   if (issues.length > 0) return issues;
   const state = session.current;
@@ -281,6 +292,27 @@ export function validateSessionAgainstRules(session: SideOutSession, rules: Side
       issues.push(`Game ${index + 1} is not a valid winning score for the configured rules.`);
     }
   });
+
+  // Once a game is over, the visible score must be exactly that game's result.
+  const lastGame = state.gameResults[state.gameResults.length - 1];
+  if (state.gameStatus !== "in-progress") {
+    if (!lastGame || state.score.A !== lastGame.scoreA || state.score.B !== lastGame.scoreB) {
+      issues.push("The displayed score does not match the last recorded game.");
+    }
+  }
+
+  if (format) {
+    for (const side of ["A", "B"] as SideId[]) {
+      const [right, left] = state.positions[side];
+      if (format === "singles") {
+        if (right !== 0 || left !== 0) {
+          issues.push(`Singles court positions must reference only player index 0 (side ${side}).`);
+        }
+      } else if (right === left) {
+        issues.push(`Doubles court positions must reference two different players (side ${side}).`);
+      }
+    }
+  }
 
   if (leaderWins >= needed) {
     if (state.gameStatus !== "match-over" || state.matchWinner !== leader) {
@@ -307,7 +339,8 @@ export function validateSessionAgainstRules(session: SideOutSession, rules: Side
   return issues;
 }
 
-function isGameStartState(state: SideOutState): boolean {
+function isGameStartState(state: SideOutState, format: MatchFormat): boolean {
+  const positions = startPositions(format);
   return (
     state.gameResults.length === 0 &&
     state.score.A === 0 &&
@@ -318,10 +351,10 @@ function isGameStartState(state: SideOutState): boolean {
     state.initialServiceTurn &&
     state.gameWinner === null &&
     state.matchWinner === null &&
-    state.positions.A[0] === 0 &&
-    state.positions.A[1] === 1 &&
-    state.positions.B[0] === 0 &&
-    state.positions.B[1] === 1
+    state.positions.A[0] === positions.A[0] &&
+    state.positions.A[1] === positions.A[1] &&
+    state.positions.B[0] === positions.B[0] &&
+    state.positions.B[1] === positions.B[1]
   );
 }
 
@@ -354,7 +387,7 @@ export function isEngineHistoryContinuous(
 ): boolean {
   if (validateRules(rules).length > 0) return false;
   if (session.history.length === 0) return true;
-  if (!isGameStartState(session.history[0])) return false;
+  if (!isGameStartState(session.history[0], format)) return false;
   const chain = [...session.history, session.current];
   for (let index = 1; index < chain.length; index += 1) {
     if (!isOneActionAhead(chain[index - 1], chain[index], rules, format)) return false;
@@ -391,8 +424,7 @@ function isPositions(value: unknown): value is CourtPositions {
   return (
     Array.isArray(value) &&
     value.length === 2 &&
-    value.every((entry) => entry === 0 || entry === 1) &&
-    value[0] !== value[1]
+    value.every((entry) => entry === 0 || entry === 1)
   );
 }
 

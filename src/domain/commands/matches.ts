@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   ClubDatabase,
   ID,
   LiveMatchSnapshot,
@@ -29,7 +29,7 @@ import {
 } from "../scoring/sideOut";
 
 /**
- * Match lifecycle commands (PRD §5.3–5.5, §13.3, §15.2).
+ * Match lifecycle commands (PRD Â§5.3â€“5.5, Â§13.3, Â§15.2).
  *
  * Rating effects are intentionally absent: completion records the result only.
  * Every command returns a fully validated database and its audit entries are
@@ -189,7 +189,7 @@ export function startMatch(
   const scoringIssues = validateScoringConfig(match.scoring);
   if (scoringIssues.length > 0) return commandFailed(scoringIssues);
 
-  const session = { current: createInitialState(input.firstServer), history: [] };
+  const session = { current: createInitialState(input.firstServer, match.format), history: [] };
   const fields = snapshotFields(session, match.format);
   const snapshot: LiveMatchSnapshot = {
     id: ctx.createId(),
@@ -264,14 +264,14 @@ export function scoreMatch(
       commandIssue("matchId", "The saved scoring state couldn't be read. Void the match or restore a backup."),
     ]);
   }
-  const beforeIssues = validateSessionAgainstRules(session, match.scoring);
+  const beforeIssues = validateSessionAgainstRules(session, match.scoring, match.format);
   if (beforeIssues.length > 0) {
     return commandFailed(beforeIssues.map((message) => commandIssue("matchId", message)));
   }
 
   const outcome = reduceSideOut(session, input.action, match.scoring, match.format);
   if (!outcome.ok) return commandFailed([commandIssue("action", outcome.error)]);
-  const afterIssues = validateSessionAgainstRules(outcome.session, match.scoring);
+  const afterIssues = validateSessionAgainstRules(outcome.session, match.scoring, match.format);
   if (afterIssues.length > 0) {
     return commandFailed(afterIssues.map((message) => commandIssue("matchId", message)));
   }
@@ -323,7 +323,7 @@ export function completeMatch(
   if (!session) {
     return commandFailed([commandIssue("matchId", "The saved scoring state couldn't be read.")]);
   }
-  const ruleIssues = validateSessionAgainstRules(session, match.scoring);
+  const ruleIssues = validateSessionAgainstRules(session, match.scoring, match.format);
   if (ruleIssues.length > 0) {
     return commandFailed(ruleIssues.map((message) => commandIssue("matchId", message)));
   }
