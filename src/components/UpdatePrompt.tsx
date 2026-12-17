@@ -1,39 +1,12 @@
-import { useState } from "react";
-import { useRegisterSW } from "virtual:pwa-register/react";
+import { usePwaUpdate } from "../pwa/usePwaUpdate";
 import UpdateBanner from "./UpdateBanner";
 
-function UpdateAvailable({
-  workActive,
-  workLabel,
-  criticalWritePending,
-  onUpdate,
-  onDismiss,
-}: {
-  workActive: boolean;
-  workLabel: string;
-  criticalWritePending: boolean;
-  onUpdate: () => void;
-  onDismiss: () => void;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  return (
-    <UpdateBanner
-      workActive={workActive}
-      workLabel={workLabel}
-      criticalWritePending={criticalWritePending}
-      confirming={confirming}
-      onConfirm={() => setConfirming(true)}
-      onCancelConfirm={() => setConfirming(false)}
-      onUpdateNow={onUpdate}
-      onDismiss={onDismiss}
-    />
-  );
-}
-
 /**
- * Connects the PWA registration state to the update banner. While
- * `needRefresh` is false nothing renders; when a new service worker is waiting
- * the host gets an explicit, two-step confirmation (PRD §14.6).
+ * Connects the PWA registration state to the update banner. While there is no
+ * waiting worker, no deferred update and no coordination error, nothing
+ * renders. When a new service worker is waiting, the host gets an explicit,
+ * two-step confirmation (PRD §14.6) and activation is coordinated across tabs
+ * so a tab with active work is never reloaded by another tab's confirmation.
  */
 export default function UpdatePrompt({
   workActive,
@@ -44,24 +17,33 @@ export default function UpdatePrompt({
   workLabel?: string;
   criticalWritePending?: boolean;
 }) {
-  const {
-    needRefresh: [needRefresh, setNeedRefresh],
-    updateServiceWorker,
-  } = useRegisterSW({
-    onRegisterError(error) {
-      console.error("Service worker registration failed", error);
-    },
+  const update = usePwaUpdate({
+    busy: workActive || criticalWritePending,
+    reason: criticalWritePending ? "restore" : workActive ? "match" : null,
+    workLabel,
   });
 
-  if (!needRefresh) return null;
+  if (update.dismissed) return null;
+  if (!update.needRefresh && !update.state.activatedWhileBusy && !update.state.error) return null;
 
   return (
-    <UpdateAvailable
+    <UpdateBanner
       workActive={workActive}
       workLabel={workLabel}
       criticalWritePending={criticalWritePending}
-      onUpdate={() => updateServiceWorker(true)}
-      onDismiss={() => setNeedRefresh(false)}
+      confirming={update.confirming}
+      waiting={update.needRefresh && update.state.phase === "waiting"}
+      activating={update.needRefresh && update.state.phase === "activating"}
+      blockers={update.state.blockers}
+      activatedDeferred={update.state.activatedWhileBusy}
+      coordinationError={update.state.error}
+      onConfirm={() => update.setConfirming(true)}
+      onCancelConfirm={() => update.setConfirming(false)}
+      onUpdateNow={update.updateNow}
+      onCancelUpdate={update.cancelUpdate}
+      onReloadNow={update.reloadNow}
+      onRetry={update.retry}
+      onDismiss={update.dismiss}
     />
   );
 }

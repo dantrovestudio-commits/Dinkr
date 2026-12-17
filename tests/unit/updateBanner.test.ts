@@ -52,4 +52,59 @@ describe('PWA update banner safety (PRD §14.6)', () => {
     expect(html).not.toContain('Update now');
     expect(html).not.toContain('Reload &amp; update');
   });
+
+  it('explains when another tab is blocking activation and offers only a cancel', () => {
+    const html = render({
+      waiting: true,
+      blockers: [{ tabId: 'tab-2', reason: 'match', workLabel: 'match' }],
+    });
+    expect(html).toContain('Update available');
+    expect(html).toMatch(/Waiting for a match in progress in another Dinkr tab/);
+    expect(html).toMatch(/not reloaded until its work is safe/);
+    expect(html).toContain('Cancel');
+    expect(html).not.toContain('Reload &amp; update');
+    expect(html).not.toContain('>Update now<');
+  });
+
+  it('describes a restore held by another tab without naming anything sensitive', () => {
+    const html = render({
+      waiting: true,
+      blockers: [{ tabId: 'tab-3', reason: 'restore', workLabel: null }],
+    });
+    expect(html).toMatch(/a restore in progress/);
+    expect(html).not.toContain('tab-3');
+  });
+
+  it('shows applying state while activation is in flight', () => {
+    const html = render({ activating: true });
+    expect(html).toContain('Applying the update…');
+    expect(html).toContain('Updating…');
+    expect(html).not.toContain('Reload &amp; update');
+  });
+
+  it('offers an explicit reload after an update activated during active work', () => {
+    const html = render({ activatedDeferred: true, workActive: true });
+    expect(html).toContain('Update installed');
+    expect(html).toMatch(/Finish or leave it, then reload/);
+    expect(html).toContain('Reload now');
+    expect(html).toContain('disabled');
+  });
+
+  it('enables the deferred reload once work is safe', () => {
+    const html = render({ activatedDeferred: true });
+    expect(html).toContain('Reload now');
+    expect(html).not.toContain('disabled');
+  });
+
+  it('reports coordination failure instead of pretending the update will apply', () => {
+    const html = render({
+      coordinationError: "Dinkr can't coordinate this update with its other tabs, so it was not applied automatically.",
+      onRetry: vi.fn(),
+    });
+    expect(html).toContain('Update paused');
+    expect(html).toMatch(/coordinate this update/);
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Reload &amp; update');
+    expect(html).not.toContain('>Update now<');
+  });
 });

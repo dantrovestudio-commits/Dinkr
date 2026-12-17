@@ -376,6 +376,9 @@ export default function App() {
         {club.kind === "unavailable" && (
           <RecoveryScreen kind="unavailable" error={club.error} onReload={() => window.location.reload()} />
         )}
+        {/* Recovery states participate in update coordination too: a pending
+            restore must not be reloaded away by another tab's confirmation. */}
+        <UpdatePrompt workActive={false} criticalWritePending={restoreDialog !== null} />
         <RestoreDialog
           state={restoreDialog}
           cancelRef={restoreCancelRef}
