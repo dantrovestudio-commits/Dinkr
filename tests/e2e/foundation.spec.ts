@@ -26,7 +26,13 @@ test.describe('Phase 1 foundation', () => {
     await expect(page.locator('.chip.lime').filter({ hasText: 'New empty club database' })).toBeVisible();
 
     const keys = await page.evaluate(() => Object.keys(localStorage).sort());
-    expect(keys).toEqual([CLUB_DB_KEY]);
+    // M-1 keeps an ephemeral cross-tab coordination lease. It is not club data,
+    // is never backed up, and is the only non-club key allowed on a fresh install.
+    const coordinationKeys = keys.filter((key) => key.startsWith('dinkr.pwa.coord.v1.'));
+    expect(keys.filter((key) => !key.startsWith('dinkr.pwa.coord.v1.'))).toEqual([CLUB_DB_KEY]);
+    for (const coordinationKey of coordinationKeys) {
+      expect(coordinationKey).toMatch(/^dinkr\.pwa\.coord\.v1\.tab\./);
+    }
 
     const db = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), CLUB_DB_KEY);
     expect(db.schemaVersion).toBe(2);
