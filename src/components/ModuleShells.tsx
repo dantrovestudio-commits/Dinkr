@@ -4,7 +4,6 @@ import {
   CalendarDays,
   Clock3,
   MapPin,
-  Play,
   Swords,
   Trophy,
 } from "lucide-react";
@@ -61,95 +60,6 @@ function formatTimestamp(iso: string | null): string {
 
 function statusChip(status: string) {
   return <span className="chip">{status.replace(/-/g, " ")}</span>;
-}
-
-// ————— Open Play —————
-
-export function OpenPlayView({ db }: { db: ClubDatabase }) {
-  const overview = deriveDashboardOverview(db);
-  const venueName = (id: string | null) =>
-    id ? db.venues.find((venue) => venue.id === id)?.name ?? "Unknown venue" : "Venue not assigned";
-
-  return (
-    <div className="view-enter">
-      <ModuleHeader
-        eyebrow="Module · Open Play"
-        title="Open Play"
-        intro="Host-operated sessions, attendance, court boards, and independent live match snapshots. Session creation and match operations arrive in Phase 3."
-      >
-        <span className="chip lime"><Play size={13} /> {overview.plannedSessions} planned</span>
-        <span className="chip">{overview.activeSessions} active</span>
-        <span className="chip">{overview.inProgressMatches} in progress</span>
-      </ModuleHeader>
-
-      <div className="module-grid">
-        <section className="card" aria-label="Open Play sessions">
-          <div className="card-head spread">
-            <div style={{ minWidth: 0 }}>
-              <div className="eyebrow">Sessions</div>
-              <h2 className="display card-title">Planned &amp; active sessions</h2>
-            </div>
-            <span className="chip">{db.openPlaySessions.length} total stored</span>
-          </div>
-          {db.openPlaySessions.length === 0 ? (
-            <EmptyState
-              icon={<Play size={18} />}
-              title="No Open Play sessions stored yet"
-              text="Nothing is pre-filled. Session setup, rosters, attendance states, court assignment, and independent court queues arrive in Phase 3. Automatic matchmaking stays blocked until the matchmaking policy (§18.2) is approved."
-            />
-          ) : (
-            <div className="list-stack">
-              {overview.sessions.concat(
-                db.openPlaySessions
-                  .filter((s) => s.status !== "planned" && s.status !== "active")
-                  .map((s) => s),
-              ).map((session) => (
-                <div className="list-row static" key={session.id}>
-                  <span className="event-date compact">
-                    <b>{session.date.slice(8, 10) || "–"}</b>
-                    <span>{formatLocalDate(session.date).slice(0, 3).toUpperCase()}</span>
-                  </span>
-                  <span className="list-main">
-                    <b>{session.name}</b>
-                    <span className="muted">
-                      {formatLocalDate(session.date)} · {session.startTime}{session.endTime ? `–${session.endTime}` : ""} ·{" "}
-                      {venueName(session.venueId)} · {session.format === "doubles" ? "Doubles" : "Singles"}
-                    </span>
-                  </span>
-                  {statusChip(session.status)}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="card card-pad" aria-label="Match status">
-          <div className="eyebrow">Match lifecycle</div>
-          <h2 className="display card-title">Stored matches</h2>
-          {db.matches.length === 0 ? (
-            <EmptyState
-              icon={<Swords size={18} />}
-              title="No matches recorded"
-              text="Scheduled, in-progress, completed, and void matches are stored as canonical records. A scheduled or in-progress match is never counted as completed."
-            />
-          ) : (
-            <div className="stat-grid">
-              <div className="stat-box"><b>{overview.scheduledMatches}</b><span>Scheduled</span></div>
-              <div className="stat-box"><b>{overview.inProgressMatches}</b><span>In progress</span></div>
-              <div className="stat-box"><b>{overview.completedMatches}</b><span>Completed</span></div>
-              <div className="stat-box"><b>{overview.voidMatches}</b><span>Void</span></div>
-              <div className="stat-box"><b>{overview.eligibleCompletedMatches}</b><span>Rating-eligible</span></div>
-              <div className="stat-box"><b>{db.liveMatchSnapshots.length}</b><span>Live snapshots</span></div>
-            </div>
-          )}
-          <div className="rule-note">
-            <b>Scoring:</b> traditional side-out only. Target score, win-by-two default, and best-of default are not configured in
-            Settings because they are blocked on owner approval (§18.3).
-          </div>
-        </section>
-      </div>
-    </div>
-  );
 }
 
 // ————— Ratings —————

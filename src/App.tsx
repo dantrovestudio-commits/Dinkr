@@ -17,10 +17,10 @@ import Dialog from "./components/Dialog";
 import LiveSession from "./components/LiveSession";
 import {
   EventsView,
-  OpenPlayView,
   RatingsView,
   TournamentsView,
 } from "./components/ModuleShells";
+import OpenPlayPage from "./components/openPlay/OpenPlayPage";
 import PlayersPage from "./components/players/PlayersPage";
 import RecoveryScreen from "./components/RecoveryScreen";
 import ResumeMatchBanner from "./components/ResumeMatchBanner";
@@ -496,7 +496,16 @@ export default function App() {
         {route === "players" && (
           <PlayersPage db={db} runCommand={runCommand} initialPlayerId={params.player || null} />
         )}
-        {route === "open-play" && <OpenPlayView db={db} />}
+        {route === "open-play" && (
+          <OpenPlayPage
+            db={db}
+            runCommand={runCommand}
+            selectedSessionId={params.session || null}
+            onSelectSession={(sessionId) =>
+              navigate("open-play", sessionId ? { session: sessionId } : undefined)
+            }
+          />
+        )}
         {route === "ratings" && <RatingsView db={db} />}
         {route === "events" && <EventsView db={db} />}
         {route === "tournaments" && <TournamentsView db={db} />}

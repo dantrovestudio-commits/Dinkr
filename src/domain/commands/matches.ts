@@ -17,6 +17,7 @@ import {
   type CommandResult,
 } from "./result";
 import { auditEntry as audit, commitDatabase as commit } from "./helpers";
+import { isSessionPaused } from "../openPlayState";
 import {
   createInitialState,
   readEngineSession,
@@ -188,6 +189,15 @@ export function startMatch(
   }
   const scoringIssues = validateScoringConfig(match.scoring);
   if (scoringIssues.length > 0) return commandFailed(scoringIssues);
+  if (match.sessionId) {
+    const session = db.openPlaySessions.find((candidate) => candidate.id === match.sessionId);
+    if (!session) {
+      return commandFailed([commandIssue("matchId", "This match references an unknown Open Play session.")]);
+    }
+    if (isSessionPaused(db, session.id)) {
+      return commandFailed([commandIssue("matchId", "This Open Play session is paused. Resume it before starting a match.")]);
+    }
+  }
 
   const session = { current: createInitialState(input.firstServer, match.format), history: [] };
   const fields = snapshotFields(session, match.format);

@@ -476,6 +476,13 @@ a { color: inherit; text-decoration: none; }
   font-size: 15px; font-weight: 600; background: var(--paper); outline: none; transition: border-color .18s;
 }
 .field input:focus, .field select:focus { border-color: var(--ink); background: #fff; }
+.field input[type="date"], .field input[type="time"], .field input[type="number"] {
+  width: 100%; padding: 13px 15px; border-radius: 14px; border: 1.5px solid var(--line);
+  font-size: 15px; font-weight: 600; background: var(--paper); outline: none; transition: border-color .18s;
+}
+.field input[type="date"]:focus, .field input[type="time"]:focus, .field input[type="number"]:focus { border-color: var(--ink); background: #fff; }
+.checkbox-grid { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 4px; }
+.checkbox-grid label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
 .field textarea {
   width: 100%; padding: 13px 15px; border-radius: 14px; border: 1.5px solid var(--line);
   font-size: 15px; font-weight: 600; background: var(--paper); outline: none; transition: border-color .18s;
