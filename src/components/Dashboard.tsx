@@ -16,9 +16,12 @@ import {
   Zap,
 } from "lucide-react";
 import heroPhoto from "../assets/hero-court.jpg";
+import type { RunCommand } from "../app/executeCommand";
 import { deriveClubDashboard } from "../domain/projections/dashboard";
 import type { ClubDatabase } from "../domain/types";
 import type { ModuleRoute, RouteParams } from "../hooks/useHashRoute";
+import MatchesCard from "./matches/MatchesCard";
+import LiveMatchView from "./matches/LiveMatchView";
 import { Avatar } from "./ui";
 
 /**
@@ -64,10 +67,12 @@ const CLASSIFICATION_BANDS = [
 export default function Dashboard({
   db,
   navigate,
+  runCommand,
   dataState = "stored",
 }: {
   db: ClubDatabase;
   navigate: (route: ModuleRoute, params?: RouteParams) => void;
+  runCommand: RunCommand;
   dataState?: DashboardDataState;
 }) {
   const dashboard = useMemo(() => deriveClubDashboard(db), [db]);
@@ -76,6 +81,19 @@ export default function Dashboard({
     const hour = new Date().getHours();
     return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   });
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+
+  if (activeMatchId) {
+    return (
+      <LiveMatchView
+        db={db}
+        matchId={activeMatchId}
+        runCommand={runCommand}
+        onExit={() => setActiveMatchId(null)}
+      />
+    );
+  }
+
   const clubName = dashboard.clubName.trim();
   const rating = overview.ratingOverview;
   const assessedPlayers = overview.registeredPlayers - unassessedPlayers.length;
@@ -279,6 +297,8 @@ export default function Dashboard({
       {/* ——— Club detail grid ——— */}
       <div className="dash-grid">
         <div className="dash-col">
+          <MatchesCard db={db} runCommand={runCommand} onOpenMatch={setActiveMatchId} />
+
           <section className="card card-pad" aria-label="Player classification distribution">
             <div className="spread" style={{ alignItems: "flex-start" }}>
               <div style={{ minWidth: 0 }}>

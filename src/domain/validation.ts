@@ -4,6 +4,7 @@ import {
   type ClubDatabase,
   type TournamentSnapshotPayload,
 } from "./types";
+import { isSideOutState } from "./scoring/sideOut";
 
 export interface ValidationIssue {
   path: string;
@@ -305,8 +306,8 @@ function isLiveMatchSnapshot(v: unknown): boolean {
     isSideId(v.servingSide) && (v.serverNumber === 1 || v.serverNumber === 2) &&
     isObj(v.timeouts) && isNonNegInt(v.timeouts.A) && isNonNegInt(v.timeouts.B) &&
     isBool(v.paused) &&
-    Array.isArray(v.undoHistory) && v.undoHistory.every((item) => isJsonValue(item)) &&
-    isJsonObject(v.engineState) &&
+    isSideOutState(v.engineState) &&
+    Array.isArray(v.undoHistory) && v.undoHistory.every(isSideOutState) &&
     isIsoDateTime(v.lastSavedAt)
   );
 }
@@ -656,6 +657,20 @@ export function validateClubDatabase(value: unknown): ValidationIssue[] {
       issues.push({ path: `liveMatchSnapshots[${i}].matchId`, message: `unknown match "${s.matchId}".` });
     } else if (m.status !== "in-progress") {
       issues.push({ path: `liveMatchSnapshots[${i}].matchId`, message: "only an in-progress match may have a live snapshot." });
+    }
+    // The mirrored snapshot fields must agree with the authoritative engine state.
+    const engine = s.engineState;
+    if (isSideOutState(engine)) {
+      if (s.score.A !== engine.score.A || s.score.B !== engine.score.B) {
+        issues.push({ path: `liveMatchSnapshots[${i}].score`, message: "score must match the scoring engine state." });
+      }
+      if (s.servingSide !== engine.serving) {
+        issues.push({ path: `liveMatchSnapshots[${i}].servingSide`, message: "serving side must match the scoring engine state." });
+      }
+      const expectedServerNumber = m?.format === "singles" ? 1 : engine.serverNumber;
+      if (s.serverNumber !== expectedServerNumber) {
+        issues.push({ path: `liveMatchSnapshots[${i}].serverNumber`, message: "server number must match the scoring engine state." });
+      }
     }
   });
 

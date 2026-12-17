@@ -35,6 +35,22 @@ function fmtTime(total: number) {
 
 const other = (t: TeamId): TeamId => (t === "A" ? "B" : "A");
 
+/**
+ * The opening service turn of the first game has only one server (traditional
+ * initial-service exception). The legacy bridge stores no turn flag, so this
+ * recognizes the documented 0–0 opening exactly; the v2 engine models the
+ * exception for every game.
+ */
+function isOpeningServiceTurn(core: Core): boolean {
+  return (
+    core.gameResults.length === 0 &&
+    core.gamesWonA === 0 &&
+    core.gamesWonB === 0 &&
+    core.a === 0 &&
+    core.b === 0
+  );
+}
+
 export default function LiveSession({
   config,
   startScore,
@@ -195,7 +211,7 @@ export default function LiveSession({
             title: `${teamName(rallyWinner)} score${cause === "fault" ? "" : "s"} a point`,
             sub: `${scorer} converts on serve · ${rallyLabel} · ${faultWhy}`,
           });
-        } else if (doubles && prev.serverNum === 1) {
+        } else if (doubles && prev.serverNum === 1 && !isOpeningServiceTurn(prev)) {
           next.serverNum = 2;
           next.log = pushLog(prev, {
             kind: "serve", team: rallyWinner,

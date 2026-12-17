@@ -66,13 +66,10 @@ test.describe('legacy live scoring through transitional #/live', () => {
     await expect(page.getByRole('dialog', { name: 'Match summary' })).toContainText('Alex & Jordan win');
   });
 
-  // DOCUMENTED KNOWN GAP (PRD §5.2): traditional doubles starts with only the
-  // first server serving. Under the legacy engine, a receiving side that wins
-  // the very first rally at 0–0 causes a "second serve" instead of a side out.
-  // The fix/reducer extraction is deferred to Phase 3; marked test.fail so it
-  // is visible and the suite stays honest about the gap.
-  test('initial-service exception at 0–0 (deferred §5.2 gap)', async ({ page }) => {
-    test.fail();
+  // Traditional doubles starts with only the first server serving. The legacy
+  // bridge now performs the side out when the receiving side wins the opening
+  // rally at 0–0. (The v2 match engine models this exception for every game.)
+  test('initial-service exception at 0–0', async ({ page }) => {
     await seedLocalStorage(page, { 'dinkr.live.v1': JSON.stringify(legacyLiveFixture()) });
     await page.goto('./');
     await page.getByRole('button', { name: 'Resume' }).click();
@@ -81,6 +78,11 @@ test.describe('legacy live scoring through transitional #/live', () => {
     await page.locator('.point-btn.b').click();
     // Correct traditional rule: side out to Team B, not a second serve for A.
     await expect(page.locator('.serve-pill.on-b')).toBeVisible();
-    await expect(page.locator('.serve-pill.on-a')).not.toContainText('#2');
+    await expect(page.locator('.serve-pill.on-b')).toContainText('serving');
+    await expect(page.locator('.serve-pill.on-b')).toContainText('#1');
+    // Side A is no longer serving at all, so it cannot be on its second server.
+    await expect(page.locator('.serve-pill.on-a')).toHaveCount(0);
+    await expect(page.locator('.sb-score.team-a')).toHaveText('0');
+    await expect(page.locator('.sb-score.team-b')).toHaveText('0');
   });
 });

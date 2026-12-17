@@ -1,0 +1,353 @@
+import type { JsonObject, JsonValue, MatchFormat, MatchGame, SideId } from "../types";
+
+/**
+ * Traditional side-out scoring engine (PRD §5.2).
+ *
+ * Pure and deterministic: the same state, action, rules and format always
+ * produce the same next state. It owns score, service sequence, server
+ * identity, court positions and game/match progression. The UI and commands
+ * never compute these independently.
+ *
+ * Doubles service sequence:
+ * - Only the serving side scores.
+ * - The serving side's first server keeps serving until losing a rally.
+ * - At the start of every game the first serving side has only one server
+ *   (the traditional initial-service exception), so losing the opening rally
+ *   is an immediate side-out.
+ * - Otherwise, losing server 1 hands service to server 2 (the partner);
+ *   losing server 2 is a side-out.
+ * - On a side-out the new serving side's server is the player in the right
+ *   court when their score is even, or the left court when it is odd.
+ * - A team swaps its two court positions whenever it scores a point.
+ */
+
+export const SIDE_OUT_ENGINE_VERSION = 1 as const;
+
+export interface SideOutRules {
+  targetScore: number;
+  winByTwo: boolean;
+  bestOf: number;
+}
+
+export interface SideOutScore {
+  A: number;
+  B: number;
+}
+
+/** [right-court player index, left-court player index] of the team's player array. */
+export type CourtPositions = [number, number];
+
+export type GameStatus = "in-progress" | "game-over" | "match-over";
+
+export interface SideOutState {
+  version: typeof SIDE_OUT_ENGINE_VERSION;
+  score: SideOutScore;
+  serving: SideId;
+  serverNumber: 1 | 2;
+  /** Index (0 or 1) of the current server within the serving side's player list. */
+  serverIndex: 0 | 1;
+  initialServiceTurn: boolean;
+  positions: { A: CourtPositions; B: CourtPositions };
+  gameResults: MatchGame[];
+  gameStatus: GameStatus;
+  gameWinner: SideId | null;
+  matchWinner: SideId | null;
+}
+
+export interface SideOutSession {
+  current: SideOutState;
+  history: SideOutState[];
+}
+
+export type ScoringAction =
+  | { type: "rally"; winner: SideId }
+  | { type: "start-next-game" }
+  | { type: "undo" };
+
+export type SideOutEvent =
+  | "point"
+  | "second-server"
+  | "side-out"
+  | "game-over"
+  | "match-over"
+  | "next-game"
+  | "undo";
+
+export type SideOutOutcome =
+  | { ok: true; session: SideOutSession; event: SideOutEvent }
+  | { ok: false; error: string };
+
+const other = (side: SideId): SideId => (side === "A" ? "B" : "A");
+
+export function gamesWon(state: SideOutState): SideOutScore {
+  const won: SideOutScore = { A: 0, B: 0 };
+  for (const game of state.gameResults) won[game.winner] += 1;
+  return won;
+}
+
+/** Games a side must win for this best-of setting (e.g. best-of-3 → 2). */
+export function gamesNeeded(bestOf: number): number {
+  return Math.floor(bestOf / 2) + 1;
+}
+
+export function validateRules(rules: SideOutRules): string[] {
+  const issues: string[] = [];
+  if (!Number.isInteger(rules.targetScore) || rules.targetScore < 1) {
+    issues.push("Target score must be a whole number of at least 1.");
+  }
+  if (!Number.isInteger(rules.bestOf) || rules.bestOf < 1 || rules.bestOf % 2 === 0) {
+    issues.push("Best-of must be a positive odd number.");
+  }
+  if (typeof rules.winByTwo !== "boolean") issues.push("Choose whether the game must be won by two.");
+  return issues;
+}
+
+export function createInitialState(serving: SideId): SideOutState {
+  return {
+    version: SIDE_OUT_ENGINE_VERSION,
+    score: { A: 0, B: 0 },
+    serving,
+    serverNumber: 1,
+    serverIndex: 0,
+    initialServiceTurn: true,
+    positions: { A: [0, 1], B: [0, 1] },
+    gameResults: [],
+    gameStatus: "in-progress",
+    gameWinner: null,
+    matchWinner: null,
+  };
+}
+
+export function hasWonGame(score: number, opponentScore: number, rules: SideOutRules): boolean {
+  if (score < rules.targetScore) return false;
+  return rules.winByTwo ? score - opponentScore >= 2 : true;
+}
+
+export function isGamePoint(state: SideOutState, rules: SideOutRules): boolean {
+  if (state.gameStatus !== "in-progress") return false;
+  const servingScore = state.score[state.serving];
+  const receivingScore = state.score[other(state.serving)];
+  return hasWonGame(servingScore + 1, receivingScore, rules);
+}
+
+function withFinishedGame(state: SideOutState, winner: SideId, rules: SideOutRules): SideOutState {
+  const game: MatchGame = {
+    gameNumber: state.gameResults.length + 1,
+    scoreA: state.score.A,
+    scoreB: state.score.B,
+    winner,
+  };
+  const gameResults = [...state.gameResults, game];
+  const won = { A: 0, B: 0 };
+  for (const result of gameResults) won[result.winner] += 1;
+  const matchOver = won[winner] >= gamesNeeded(rules.bestOf);
+  return {
+    ...state,
+    gameResults,
+    gameStatus: matchOver ? "match-over" : "game-over",
+    gameWinner: winner,
+    matchWinner: matchOver ? winner : null,
+  };
+}
+
+export function reduceSideOut(
+  session: SideOutSession,
+  action: ScoringAction,
+  rules: SideOutRules,
+  format: MatchFormat,
+): SideOutOutcome {
+  const rulesIssues = validateRules(rules);
+  if (rulesIssues.length > 0) return { ok: false, error: rulesIssues.join(" ") };
+
+  const current = session.current;
+
+  if (action.type === "undo") {
+    if (session.history.length === 0) return { ok: false, error: "There is nothing to undo." };
+    return {
+      ok: true,
+      session: {
+        current: session.history[session.history.length - 1],
+        history: session.history.slice(0, -1),
+      },
+      event: "undo",
+    };
+  }
+
+  if (action.type === "start-next-game") {
+    if (current.gameStatus !== "game-over" || current.gameWinner === null) {
+      return { ok: false, error: "The next game can only start after a game ends." };
+    }
+    const next: SideOutState = {
+      ...current,
+      score: { A: 0, B: 0 },
+      serving: current.gameWinner,
+      serverNumber: 1,
+      serverIndex: 0,
+      initialServiceTurn: true,
+      positions: { A: [0, 1], B: [0, 1] },
+      gameStatus: "in-progress",
+      gameWinner: null,
+    };
+    return {
+      ok: true,
+      session: { current: next, history: [...session.history, current] },
+      event: "next-game",
+    };
+  }
+
+  if (current.gameStatus !== "in-progress") {
+    return {
+      ok: false,
+      error:
+        current.gameStatus === "match-over"
+          ? "The match is over and cannot accept more rallies."
+          : "The game is over. Start the next game first.",
+    };
+  }
+
+  if (action.winner !== "A" && action.winner !== "B") {
+    return { ok: false, error: "Unknown rally winner." };
+  }
+
+  const next: SideOutState = structuredClone(current);
+  let event: SideOutEvent;
+
+  if (action.winner === current.serving) {
+    next.score[action.winner] += 1;
+    if (format === "doubles") {
+      const positions = next.positions[action.winner];
+      next.positions[action.winner] = [positions[1], positions[0]];
+    }
+    event = "point";
+    const opponent = other(action.winner);
+    if (hasWonGame(next.score[action.winner], next.score[opponent], rules)) {
+      const finished = withFinishedGame(next, action.winner, rules);
+      return {
+        ok: true,
+        session: { current: finished, history: [...session.history, current] },
+        event: finished.gameStatus === "match-over" ? "match-over" : "game-over",
+      };
+    }
+  } else if (format === "doubles" && current.serverNumber === 1 && !current.initialServiceTurn) {
+    next.serverNumber = 2;
+    next.serverIndex = (1 - current.serverIndex) as 0 | 1;
+    event = "second-server";
+  } else {
+    next.serving = other(current.serving);
+    next.serverNumber = 1;
+    next.initialServiceTurn = false;
+    if (format === "doubles") {
+      const positions = next.positions[next.serving];
+      next.serverIndex = (next.score[next.serving] % 2 === 0 ? positions[0] : positions[1]) as 0 | 1;
+    } else {
+      next.serverIndex = 0;
+    }
+    event = "side-out";
+  }
+
+  return { ok: true, session: { current: next, history: [...session.history, current] }, event };
+}
+
+/** The player who should serve next, as an index into that side's player array. */
+export function currentServerIndex(state: SideOutState, format: MatchFormat): 0 | 1 {
+  return format === "singles" ? 0 : state.serverIndex;
+}
+
+export function currentServerNumber(state: SideOutState, format: MatchFormat): 1 | 2 {
+  return format === "singles" ? 1 : state.serverNumber;
+}
+
+// ————— Storage guards (the snapshot stores this state as JSON) —————
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isSideId(value: unknown): value is SideId {
+  return value === "A" || value === "B";
+}
+
+function isGameResult(value: unknown, index: number): value is MatchGame {
+  if (!isRecord(value)) return false;
+  return (
+    value.gameNumber === index + 1 &&
+    isNonNegInt(value.scoreA) &&
+    isNonNegInt(value.scoreB) &&
+    isSideId(value.winner) &&
+    (value.winner === "A" ? value.scoreA > value.scoreB : value.scoreB > value.scoreA)
+  );
+}
+
+function isPositions(value: unknown): value is CourtPositions {
+  return (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    value.every((entry) => entry === 0 || entry === 1) &&
+    value[0] !== value[1]
+  );
+}
+
+export function isSideOutState(value: unknown): value is SideOutState {
+  if (!isRecord(value) || value.version !== SIDE_OUT_ENGINE_VERSION) return false;
+  if (!isRecord(value.score) || !isNonNegInt(value.score.A) || !isNonNegInt(value.score.B)) return false;
+  if (!isSideId(value.serving)) return false;
+  if (value.serverNumber !== 1 && value.serverNumber !== 2) return false;
+  if (value.serverIndex !== 0 && value.serverIndex !== 1) return false;
+  if (typeof value.initialServiceTurn !== "boolean") return false;
+  if (value.serverNumber === 2 && value.initialServiceTurn) return false;
+  if (!isRecord(value.positions) || !isPositions(value.positions.A) || !isPositions(value.positions.B)) return false;
+  if (!Array.isArray(value.gameResults) || !value.gameResults.every(isGameResult)) return false;
+  if (value.gameStatus !== "in-progress" && value.gameStatus !== "game-over" && value.gameStatus !== "match-over") return false;
+  if (value.gameWinner !== null && !isSideId(value.gameWinner)) return false;
+  if (value.matchWinner !== null && !isSideId(value.matchWinner)) return false;
+
+  const lastGame = value.gameResults[value.gameResults.length - 1];
+  if (value.gameStatus === "in-progress") {
+    if (value.gameWinner !== null || value.matchWinner !== null) return false;
+  } else if (value.gameStatus === "game-over") {
+    if (value.matchWinner !== null || value.gameWinner === null || lastGame?.winner !== value.gameWinner) return false;
+  } else {
+    if (value.matchWinner === null || value.gameWinner !== value.matchWinner || lastGame?.winner !== value.matchWinner) {
+      return false;
+    }
+  }
+  if (value.matchWinner !== null) {
+    const won = { A: 0, B: 0 };
+    for (const game of value.gameResults) won[game.winner] += 1;
+    if (won[value.matchWinner] <= won[other(value.matchWinner)]) return false;
+  }
+  return true;
+}
+
+export function readEngineSession(engineState: unknown, undoHistory: unknown): SideOutSession | null {
+  if (!isSideOutState(engineState)) return null;
+  if (!Array.isArray(undoHistory) || !undoHistory.every(isSideOutState)) return null;
+  return { current: engineState, history: undoHistory };
+}
+
+/** Snapshot mirror fields derived from the authoritative engine state. */
+export function snapshotFields(
+  session: SideOutSession,
+  format: MatchFormat,
+): {
+  currentGame: number;
+  score: SideOutScore;
+  servingSide: SideId;
+  serverNumber: 1 | 2;
+  engineState: JsonObject;
+  undoHistory: JsonValue[];
+} {
+  const current = session.current;
+  return {
+    currentGame: current.gameResults.length + 1,
+    score: { ...current.score },
+    servingSide: current.serving,
+    serverNumber: currentServerNumber(current, format),
+    engineState: current as unknown as JsonObject,
+    undoHistory: session.history as unknown as JsonValue[],
+  };
+}
