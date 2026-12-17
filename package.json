@@ -33,5 +33,10 @@
     "vitest": "^5.1.2",
     "workbox-window": "^7.4.1"
   },
+  "overrides": {
+    "workbox-build": {
+      "glob": "14.0.9"
+    }
+  },
   "description": "Dinkr — pickleball dashboard and live session scoring"
 }
