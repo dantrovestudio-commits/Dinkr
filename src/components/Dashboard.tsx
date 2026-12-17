@@ -282,7 +282,7 @@ export default function Dashboard({
           <section className="card card-pad" aria-label="Player classification distribution">
             <div className="spread" style={{ alignItems: "flex-start" }}>
               <div style={{ minWidth: 0 }}>
-                <div className="eyebrow">Player classifications</div>
+                <div className="eyebrow">All registered players</div>
                 <h3 className="display card-title">Provisional · Developing · Established</h3>
               </div>
               <span className="chip">Eligible matches only</span>

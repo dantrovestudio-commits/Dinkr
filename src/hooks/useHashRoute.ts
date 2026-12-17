@@ -52,17 +52,11 @@ export function parseHashParams(hash: string): RouteParams {
   const queryIndex = hash.indexOf("?");
   if (queryIndex < 0) return {};
   const params: RouteParams = {};
-  for (const part of hash.slice(queryIndex + 1).split("&")) {
-    if (!part) continue;
-    const equals = part.indexOf("=");
-    const key = equals < 0 ? part : part.slice(0, equals);
-    const value = equals < 0 ? "" : part.slice(equals + 1);
-    try {
-      params[decodeURIComponent(key)] = decodeURIComponent(value);
-    } catch {
-      // Ignore a malformed pair; the route itself is still valid.
-    }
-  }
+  // The standard parser applies the same `application/x-www-form-urlencoded`
+  // rules used by `hashForRoute`: `+` is a space and percent escapes decode once.
+  new URLSearchParams(hash.slice(queryIndex + 1)).forEach((value, key) => {
+    params[key] = value;
+  });
   return params;
 }
 

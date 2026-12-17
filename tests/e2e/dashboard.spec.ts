@@ -87,6 +87,7 @@ test.describe('M3 dashboard', () => {
 
     // Classification distribution: 2 / 2 / 2 from eligible matches only.
     const classification = page.locator('section[aria-label="Player classification distribution"]');
+    await expect(classification).toContainText('All registered players');
     await expect(classification.locator('.list-row', { hasText: 'Provisional' }).locator('.chip')).toHaveText('2');
     await expect(classification.locator('.list-row', { hasText: 'Developing' }).locator('.chip')).toHaveText('2');
     await expect(classification.locator('.list-row', { hasText: 'Established' }).locator('.chip')).toHaveText('2');
@@ -121,6 +122,54 @@ test.describe('M3 dashboard', () => {
     await testPlayer.click();
     await expect(page).toHaveURL(/#\/players\?player=/);
     await expect(page.getByRole('dialog', { name: 'Test Player' })).toBeVisible();
+  });
+
+  test('player deep links follow browser history without resetting directory filters', async ({ page }) => {
+    await seedDatabase(page, populatedDatabase());
+    await page.goto('./#/players?player=p1');
+    await expect(page.getByRole('dialog', { name: 'Alex Rivera' })).toBeVisible();
+
+    // Refreshing a deep link keeps working.
+    await page.reload();
+    await expect(page.getByRole('dialog', { name: 'Alex Rivera' })).toBeVisible();
+
+    // Player A → Player B while the Players page stays mounted.
+    await page.evaluate(() => {
+      window.location.hash = '#/players?player=p5';
+    });
+    await expect(page.getByRole('dialog', { name: 'Noah Lim' })).toBeVisible();
+
+    // Back restores A, Forward restores B.
+    await page.goBack();
+    await expect(page.getByRole('dialog', { name: 'Alex Rivera' })).toBeVisible();
+    await page.goForward();
+    await expect(page.getByRole('dialog', { name: 'Noah Lim' })).toBeVisible();
+
+    // Removing the parameter closes the open profile.
+    await page.evaluate(() => {
+      window.location.hash = '#/players';
+    });
+    await expect(page.getByRole('dialog', { name: 'Noah Lim' })).toHaveCount(0);
+
+    // Directory search survives deep-link synchronization.
+    await page.getByLabel('Search').fill('Player');
+    await page.evaluate(() => {
+      window.location.hash = '#/players?player=p1';
+    });
+    await expect(page.getByRole('dialog', { name: 'Alex Rivera' })).toBeVisible();
+    await expect(page.getByLabel('Search')).toHaveValue('Player');
+
+    // Unknown IDs keep the explicit not-found dialog; inactive players stay accessible.
+    await page.evaluate(() => {
+      window.location.hash = '#/players?player=does-not-exist';
+    });
+    await expect(page.getByRole('dialog', { name: 'Player not found' })).toBeVisible();
+    await page.evaluate(() => {
+      window.location.hash = '#/players?player=p2';
+    });
+    const inactive = page.getByRole('dialog', { name: 'Maya Chen' });
+    await expect(inactive).toBeVisible();
+    await expect(inactive).toContainText('Inactive');
   });
 
   test('populated dashboard has no overflow or clipping at every required width', async ({ page }) => {

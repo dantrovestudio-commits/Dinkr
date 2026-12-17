@@ -492,7 +492,7 @@ export default function App() {
       <main id="main-content">
         {route === "dashboard" && <Dashboard db={db} navigate={navigate} dataState={dataState} />}
         {route === "players" && (
-          <PlayersPage db={db} runCommand={runCommand} initialPlayerId={params.player ?? null} />
+          <PlayersPage db={db} runCommand={runCommand} initialPlayerId={params.player || null} />
         )}
         {route === "open-play" && <OpenPlayView db={db} />}
         {route === "ratings" && <RatingsView db={db} />}

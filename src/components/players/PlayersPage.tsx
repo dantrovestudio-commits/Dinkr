@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FilterX, Plus, Search, Users } from "lucide-react";
 import type { RunCommand } from "../../app/executeCommand";
 import { classificationForEligibleMatchCount, deriveDashboardOverview } from "../../domain/overview";
@@ -26,6 +26,15 @@ export default function PlayersPage({
   const [form, setForm] = useState<{ player: Player | null } | null>(null);
   const [profileId, setProfileId] = useState<string | null>(initialPlayerId);
   const [assessId, setAssessId] = useState<string | null>(null);
+
+  // The URL is the source of truth for deep-linked profiles. This mirrors the
+  // parameter into local dialog state only (it never navigates, so it cannot
+  // loop) and leaves directory search/filters untouched. Manually opened
+  // profiles are unaffected because the parameter does not change.
+  useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- mirrors the URL into dialog state; guarded, idempotent and never navigates
+    setProfileId((current) => (current === initialPlayerId ? current : initialPlayerId));
+  }, [initialPlayerId]);
 
   const overview = deriveDashboardOverview(db);
   const divisions = [...db.settings.divisions].sort(
