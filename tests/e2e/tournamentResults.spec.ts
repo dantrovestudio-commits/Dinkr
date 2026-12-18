@@ -83,6 +83,19 @@ test.describe('M9.3 match results and standings', () => {
     await expect(page.locator('section[aria-label="Tournament standings"]')).toContainText('1 completed');
     await expect(page.locator('section[aria-label="Round Robin fixtures"]')).toContainText('3–1, 3–2');
 
+    // Manual court/queue scheduling persists.
+    const scheduling = page.locator('section[aria-label="Tournament scheduling"]');
+    await scheduling.getByRole('button', { name: 'Schedule' }).first().click();
+    const scheduleDialog = page.getByRole('dialog', { name: 'Schedule match' });
+    await scheduleDialog.getByLabel('Court').selectOption({ label: 'Court 1' });
+    await scheduleDialog.getByLabel('Queue position (optional)').fill('1');
+    await scheduleDialog.getByRole('button', { name: 'Save schedule' }).click();
+    await expect(scheduleDialog).toHaveCount(0);
+    await expect(scheduling).toContainText('Court 1');
+    await expect(scheduling).toContainText('Queue 1');
+    await page.reload();
+    await expect(page.locator('section[aria-label="Tournament scheduling"]')).toContainText('Queue 1');
+
     // Mobile and desktop layout of the result/standings experience.
     for (const width of [320, 390, 768, 1440]) {
       await page.setViewportSize({ width, height: width <= 390 ? 780 : 900 });

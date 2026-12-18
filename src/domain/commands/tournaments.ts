@@ -21,7 +21,7 @@ import {
 } from "./result";
 import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
 import { validateRules } from "../scoring/sideOut";
-import { defaultRatingEligibility } from "./matches";
+import { defaultRatingEligibility, updateScheduledMatch } from "./matches";
 import { buildRoundRobinRounds } from "../tournaments/roundRobin";
 
 /**
@@ -641,5 +641,46 @@ export function generateRoundRobin(
         `Round robin generated: ${rounds.length} round(s), ${newMatches.length} match(es)${hasExisting ? ", previous fixtures snapshotted" : ""}.`,
       ),
     ],
+  );
+}
+
+// ————— Manual tournament scheduling (PRD §10.12) —————
+
+/**
+ * Manually assigns a court and queue position to a scheduled tournament match.
+ * No rest optimization or automatic scheduling policy is applied (§18.10);
+ * conflicts are rejected by the shared scheduled-slot validation.
+ */
+export function scheduleTournamentMatch(
+  db: ClubDatabase,
+  input: { matchId: ID; courtId: ID | null; scheduledOrder: number | null },
+  ctx: CommandContext,
+): CommandResult {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.tournamentId === null) {
+    return commandFailed([commandIssue("matchId", "This match is not part of a tournament.")]);
+  }
+  if (match.status !== "scheduled") {
+    return commandFailed([commandIssue("matchId", "Only a scheduled match can be assigned a court or queue position.")]);
+  }
+  const tournament = db.tournaments.find((candidate) => candidate.id === match.tournamentId);
+  if (!tournament) return commandFailed([commandIssue("matchId", "The match's tournament is missing.")]);
+  if (tournament.status === "completed" || tournament.status === "cancelled") {
+    return commandFailed([commandIssue("matchId", "A closed tournament's schedule cannot be changed.")]);
+  }
+  if (input.courtId !== null && !tournament.courtIds.includes(input.courtId)) {
+    return commandFailed([commandIssue("courtId", "Choose a court assigned to this tournament.")]);
+  }
+  if (
+    input.scheduledOrder !== null &&
+    (!Number.isInteger(input.scheduledOrder) || input.scheduledOrder < 0)
+  ) {
+    return commandFailed([commandIssue("scheduledOrder", "Queue position must be a whole number of at least 0.")]);
+  }
+  return updateScheduledMatch(
+    db,
+    { matchId: match.id, courtId: input.courtId, scheduledOrder: input.scheduledOrder },
+    ctx,
   );
 }

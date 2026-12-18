@@ -4,6 +4,7 @@ import {
   addTournamentEntry,
   createTournament,
   generateRoundRobin,
+  scheduleTournamentMatch,
   type TournamentInput,
 } from '../../src/domain/commands/tournaments';
 import type { CommandContext, CommandResult } from '../../src/domain/commands/result';
@@ -284,5 +285,61 @@ describe('round robin standings (M9.3)', () => {
       ),
     };
     expect(deriveTournamentStandings(broken, tournamentId)!.inconsistencies.length).toBeGreaterThan(0);
+  });
+});
+
+describe('manual tournament scheduling (M9.4)', () => {
+  it('assigns a court and queue position while preserving sides, and treats repeats as no-ops', () => {
+    const { db, tournamentId } = doublesTournament();
+    const match = matchBetween(db, tournamentId, 'Team 1', 'Team 2');
+    const scheduled = ok(scheduleTournamentMatch(db, { matchId: match.id, courtId: 'c1', scheduledOrder: 1 }, ctx()));
+    const updated = scheduled.db.matches.find((candidate) => candidate.id === match.id)!;
+    expect(updated).toMatchObject({ courtId: 'c1', scheduledOrder: 1, status: 'scheduled' });
+    expect(updated.sides).toEqual(match.sides);
+    expect(scheduled.db.activityLog.at(-1)?.action).toBe('match.update');
+    expect(ok(scheduleTournamentMatch(scheduled.db, { matchId: match.id, courtId: 'c1', scheduledOrder: 1 }, ctx())).db).toBe(scheduled.db);
+  });
+
+  it('rejects unknown courts, invalid orders and invalid match states without mutating data', () => {
+    const { db, tournamentId } = doublesTournament();
+    const match = matchBetween(db, tournamentId, 'Team 1', 'Team 2');
+    const before = JSON.stringify(db);
+    expect(scheduleTournamentMatch(db, { matchId: 'missing', courtId: 'c1', scheduledOrder: 1 }, ctx()).ok).toBe(false);
+    expect(scheduleTournamentMatch(db, { matchId: match.id, courtId: 'not-a-tournament-court', scheduledOrder: 1 }, ctx()).ok).toBe(false);
+    expect(scheduleTournamentMatch(db, { matchId: match.id, courtId: 'c1', scheduledOrder: -1 }, ctx()).ok).toBe(false);
+    expect(scheduleTournamentMatch(db, { matchId: match.id, courtId: 'c1', scheduledOrder: 1.5 }, ctx()).ok).toBe(false);
+    expect(JSON.stringify(db)).toBe(before);
+
+    const standalone = ok(createMatch(db, { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: SCORING }, ctx()));
+    expect(scheduleTournamentMatch(standalone.db, { matchId: standalone.value, courtId: null, scheduledOrder: 1 }, ctx()).ok).toBe(false);
+
+    const started = ok(startMatch(db, { matchId: match.id, firstServer: 'A' }, ctx()));
+    expect(scheduleTournamentMatch(started.db, { matchId: match.id, courtId: 'c1', scheduledOrder: 1 }, ctx()).ok).toBe(false);
+
+    const closed: ClubDatabase = {
+      ...db,
+      tournaments: db.tournaments.map((tournament) => ({ ...tournament, status: 'completed' as const })),
+    };
+    expect(scheduleTournamentMatch(closed, { matchId: match.id, courtId: 'c1', scheduledOrder: 1 }, ctx()).ok).toBe(false);
+  });
+
+  it('rejects simultaneous player and court conflicts', () => {
+    const { db, tournamentId } = doublesTournament();
+    const m12 = matchBetween(db, tournamentId, 'Team 1', 'Team 2');
+    const m13 = matchBetween(db, tournamentId, 'Team 1', 'Team 3');
+    const m34 = matchBetween(db, tournamentId, 'Team 3', 'Team 4');
+
+    let next = ok(scheduleTournamentMatch(db, { matchId: m12.id, courtId: 'c1', scheduledOrder: 1 }, ctx())).db;
+    const playerConflict = scheduleTournamentMatch(next, { matchId: m13.id, courtId: 'c2', scheduledOrder: 1 }, ctx());
+    expect(playerConflict.ok).toBe(false);
+    if (!playerConflict.ok) expect(playerConflict.issues[0].message).toMatch(/simultaneous/);
+
+    const courtConflict = scheduleTournamentMatch(next, { matchId: m34.id, courtId: 'c1', scheduledOrder: 1 }, ctx());
+    expect(courtConflict.ok).toBe(false);
+    if (!courtConflict.ok) expect(courtConflict.issues[0].message).toMatch(/simultaneous/);
+
+    next = ok(scheduleTournamentMatch(next, { matchId: m13.id, courtId: 'c2', scheduledOrder: 2 }, ctx())).db;
+    const laterPlayerConflict = scheduleTournamentMatch(next, { matchId: m12.id, courtId: 'c1', scheduledOrder: 2 }, ctx());
+    expect(laterPlayerConflict.ok).toBe(false);
   });
 });

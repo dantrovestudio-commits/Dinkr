@@ -122,6 +122,7 @@ export interface CreateMatchInput {
   notes?: string;
   /** Optional Open Play context; both are validated against the session. */
   sessionId?: ID | null;
+  tournamentId?: ID | null;
   courtId?: ID | null;
   scheduledOrder?: number | null;
 }
@@ -131,6 +132,7 @@ export interface MatchAssignmentInput {
   sideA: ID[];
   sideB: ID[];
   sessionId?: ID | null;
+  tournamentId?: ID | null;
   courtId?: ID | null;
   scheduledOrder?: number | null;
   /** Players already in the match: they may stay even if no longer available. */
@@ -145,15 +147,27 @@ export interface MatchAssignmentInput {
 export function validateMatchAssignment(db: ClubDatabase, input: MatchAssignmentInput) {
   const issues = [...validateSides(db, input.format, input.sideA, input.sideB)];
   const sessionId = input.sessionId ?? null;
+  const tournamentId = input.tournamentId ?? null;
   const courtId = input.courtId ?? null;
   const scheduledOrder = input.scheduledOrder ?? null;
   const existingPlayerIds = new Set(input.existingPlayerIds ?? []);
+  if (sessionId !== null && tournamentId !== null) {
+    issues.push(commandIssue("context", "A match cannot belong to both a session and a tournament."));
+  }
 
   if (scheduledOrder !== null && (!Number.isInteger(scheduledOrder) || scheduledOrder < 0)) {
     issues.push(commandIssue("scheduledOrder", "Queue position must be a whole number of at least 0."));
   }
   if (courtId !== null && !db.courts.some((court) => court.id === courtId)) {
     issues.push(commandIssue("courtId", "Choose an existing court."));
+  }
+  if (tournamentId !== null) {
+    const tournament = db.tournaments.find((candidate) => candidate.id === tournamentId);
+    if (!tournament) {
+      issues.push(commandIssue("tournamentId", "Unknown tournament."));
+    } else if (courtId !== null && !tournament.courtIds.includes(courtId)) {
+      issues.push(commandIssue("courtId", "That court is not assigned to this tournament."));
+    }
   }
 
   if (sessionId !== null) {
@@ -193,15 +207,19 @@ export function createMatch(
   ctx: CommandContext,
 ): CommandResult<ID> {
   const sessionId = input.sessionId ?? null;
+  const tournamentId = input.tournamentId ?? null;
   const courtId = input.courtId ?? null;
   const scheduledOrder = input.scheduledOrder ?? null;
   const category = input.category ?? "standalone";
   const issues = [
-    ...validateMatchAssignment(db, { ...input, sessionId, courtId, scheduledOrder }),
+    ...validateMatchAssignment(db, { ...input, sessionId, tournamentId, courtId, scheduledOrder }),
     ...validateScoringConfig(input.scoring),
   ];
   if (sessionId !== null && category !== "open-play") {
     issues.push(commandIssue("category", "A session-linked match must use the open-play category."));
+  }
+  if (tournamentId !== null && category !== "tournament") {
+    issues.push(commandIssue("category", "A tournament-linked match must use the tournament category."));
   }
   if (issues.length > 0) return commandFailed(issues);
 
@@ -210,7 +228,7 @@ export function createMatch(
     category,
     sessionId,
     eventId: null,
-    tournamentId: null,
+    tournamentId,
     format: input.format,
     sides: {
       A: sideOf(db, input.sideA, "Side A"),
@@ -245,10 +263,10 @@ export function createMatch(
   ]);
 }
 
-/** Edits only an unstarted match; scoring, format and session context are immutable. */
+/** Edits only an unstarted match; scoring, format and match context are immutable. */
 export function updateScheduledMatch(
   db: ClubDatabase,
-  input: { matchId: ID; sideA: ID[]; sideB: ID[]; courtId: ID | null; scheduledOrder: number | null },
+  input: { matchId: ID; sideA?: ID[]; sideB?: ID[]; courtId: ID | null; scheduledOrder: number | null },
   ctx: CommandContext,
 ): CommandResult {
   const existing = db.matches.find((candidate) => candidate.id === input.matchId);
@@ -256,21 +274,25 @@ export function updateScheduledMatch(
   if (existing.status !== "scheduled") {
     return commandFailed([commandIssue("matchId", "Only a scheduled match can be edited.")]);
   }
+  const sideA = input.sideA ?? existing.sides.A.players.map((player) => player.playerId);
+  const sideB = input.sideB ?? existing.sides.B.players.map((player) => player.playerId);
   const issues = validateMatchAssignment(db, {
     format: existing.format,
-    sideA: input.sideA,
-    sideB: input.sideB,
+    sideA,
+    sideB,
     sessionId: existing.sessionId,
+    tournamentId: existing.tournamentId,
     courtId: input.courtId,
     scheduledOrder: input.scheduledOrder,
     existingPlayerIds: [...existing.sides.A.players, ...existing.sides.B.players].map((p) => p.playerId),
   });
   if (issues.length > 0) return commandFailed(issues);
 
-  const sides = {
-    A: sideOf(db, input.sideA, "Side A"),
-    B: sideOf(db, input.sideB, "Side B"),
-  };
+  // Sides are only rebuilt when both are supplied; scheduling keeps the stored snapshots.
+  const sides =
+    input.sideA !== undefined && input.sideB !== undefined
+      ? { A: sideOf(db, input.sideA, "Side A"), B: sideOf(db, input.sideB, "Side B") }
+      : existing.sides;
   if (
     JSON.stringify(existing.sides) === JSON.stringify(sides) &&
     existing.courtId === input.courtId &&

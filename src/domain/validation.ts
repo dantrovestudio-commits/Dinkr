@@ -818,6 +818,31 @@ export function validateClubDatabase(value: unknown, options: ValidationOptions 
     activeCourtMatch.set(m.courtId, m.id);
   });
 
+  // Scheduled matches sharing a queue position are treated as simultaneous:
+  // no player and no court may appear twice in the same position.
+  const scheduledPlayerSlots = new Map<string, string>();
+  const scheduledCourtSlots = new Map<string, string>();
+  db.matches.forEach((m) => {
+    if (m.status !== "scheduled" || m.scheduledOrder === null) return;
+    const slot = String(m.scheduledOrder);
+    [...m.sides.A.players, ...m.sides.B.players].forEach((p) => {
+      const key = `${slot}\u0000${p.playerId}`;
+      const existing = scheduledPlayerSlots.get(key);
+      if (existing && existing !== m.id) {
+        issues.push({ path: `matches`, message: `player "${p.playerId}" is scheduled in two simultaneous matches (queue position ${slot}).` });
+      }
+      scheduledPlayerSlots.set(key, m.id);
+    });
+    if (m.courtId !== null) {
+      const key = `${slot}\u0000${m.courtId}`;
+      const existing = scheduledCourtSlots.get(key);
+      if (existing && existing !== m.id) {
+        issues.push({ path: `matches`, message: `court "${m.courtId}" is scheduled for two simultaneous matches (queue position ${slot}).` });
+      }
+      scheduledCourtSlots.set(key, m.id);
+    }
+  });
+
   const versionKeys = new Set<string>();
   const versionsByMatch = new Map<string, typeof db.matchResultVersions>();
   db.matchResultVersions.forEach((v, i) => {
