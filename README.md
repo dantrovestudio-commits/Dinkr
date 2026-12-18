@@ -64,3 +64,15 @@ Dinkr's Open Play matchmaking is **not automatic yet**. The PRD (§7.6 and §18.
 - singles-specific and mixed-format policy.
 
 Until those rules are approved, Dinkr provides eligibility, court capacity, raw priority data and dry-run validation of host-supplied proposals only. No pairing algorithm, weights, coefficients or automatic queue regeneration are implemented.
+
+## Rating status
+
+The official club rating formula is **not approved yet**. The PRD (§9.6 and §18.1) requires the exact expected-outcome equation, margin factor, cap scope, doubles distribution, rounding and clamp rules, and worked examples before any rating is calculated.
+
+Until then:
+
+- ratings are stored values from host assessments only,
+- the Ratings module shows the append-only ledger, classification and audit history read-only,
+- parameter editing, match-derived rating application and rating replay are unavailable.
+
+The ledger reports inconsistencies (for example a cached rating that differs from the surviving baseline) but never repairs them automatically.

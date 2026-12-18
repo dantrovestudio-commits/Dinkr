@@ -1,11 +1,9 @@
 import type { ReactNode } from "react";
 import {
-  Activity,
   CalendarDays,
   Clock3,
   MapPin,
   Swords,
-  Trophy,
 } from "lucide-react";
 import { deriveDashboardOverview } from "../domain/overview";
 import type { ClubDatabase } from "../domain/types";
@@ -51,113 +49,8 @@ function formatLocalDate(date: string): string {
   return parsed.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 }
 
-function formatTimestamp(iso: string | null): string {
-  if (!iso) return "—";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
 function statusChip(status: string) {
   return <span className="chip">{status.replace(/-/g, " ")}</span>;
-}
-
-// ————— Ratings —————
-
-export function RatingsView({ db }: { db: ClubDatabase }) {
-  const overview = deriveDashboardOverview(db);
-  const rating = overview.ratingOverview;
-  const params = db.settings.ratingParameters;
-
-  const ledgerNames = new Map(db.players.map((p) => [p.id, p.fullName]));
-
-  return (
-    <div className="view-enter">
-      <ModuleHeader
-        eyebrow="Module · Ratings"
-        title="Ratings"
-        intro="Rating overview, classifications, and the append-only rating ledger. The official rating formula is withheld until the owner resolves §18.1; no rating is calculated or changed in this build."
-      >
-        <span className="chip lime"><Trophy size={13} /> {db.ratingApplications.length} ledger entr{db.ratingApplications.length === 1 ? "y" : "ies"}</span>
-        <span className="chip">Formula pending approval</span>
-      </ModuleHeader>
-
-      <div className="module-grid">
-        <section className="card card-pad" aria-label="Rating overview">
-          <div className="eyebrow">Overview</div>
-          <h2 className="display card-title">Stored ratings &amp; classification</h2>
-          {overview.registeredPlayers === 0 ? (
-            <EmptyState
-              icon={<Trophy size={18} />}
-              title="No player ratings yet"
-              text="There are no players in the club database, so there is nothing to rate. When players exist, classification is derived from rating-eligible completed matches only."
-            />
-          ) : (
-            <>
-              <div className="rating-overview-row">
-                <div className="stat-box"><b>{rating.average === null ? "—" : rating.average.toFixed(2)}</b><span>Average</span></div>
-                <div className="stat-box"><b>{rating.minimum === null ? "—" : rating.minimum.toFixed(2)}</b><span>Lowest</span></div>
-                <div className="stat-box"><b>{rating.maximum === null ? "—" : rating.maximum.toFixed(2)}</b><span>Highest</span></div>
-              </div>
-              <div className="classification-row">
-                <span className="chip">Provisional · {rating.classifications.Provisional}</span>
-                <span className="chip">Developing · {rating.classifications.Developing}</span>
-                <span className="chip">Established · {rating.classifications.Established}</span>
-              </div>
-            </>
-          )}
-          <div className="rule-note">
-            <b>Classification:</b> Provisional 0–8 eligible completed matches · Developing 9–19 · Established 20+. Scheduled, in-progress,
-            void, friendly, external-tournament, and other ineligible matches never increase this count.
-          </div>
-        </section>
-
-        <section className="card card-pad" aria-label="Rating parameters">
-          <div className="eyebrow">Stored configuration · inert</div>
-          <h2 className="display card-title">Initial rating parameters</h2>
-          <p className="muted module-note">
-            These fixed §9.2 values are stored as configuration only. They are not applied by any formula in this build.
-          </p>
-          <dl className="kv-list">
-            <div><dt>Starting rating</dt><dd>{params.startingRating.toFixed(2)}</dd></div>
-            <div><dt>Minimum rating</dt><dd>{params.minimumRating.toFixed(2)}</dd></div>
-            <div><dt>K-factor</dt><dd>{params.kFactor.toFixed(3)}</dd></div>
-            <div><dt>Margin multiplier</dt><dd>{params.marginMultiplier.toFixed(3)}</dd></div>
-            <div><dt>Expected-outcome divisor</dt><dd>{params.expectedOutcomeDivisor.toFixed(3)}</dd></div>
-            <div><dt>Maximum rating change</dt><dd>{params.maximumRatingChange.toFixed(3)}</dd></div>
-            <div><dt>Maximum rating</dt><dd>{params.maximumRating === null ? "Not set" : params.maximumRating.toFixed(2)}</dd></div>
-            <div><dt>Formula version</dt><dd>{params.formulaVersion ?? "Not approved"}</dd></div>
-          </dl>
-        </section>
-
-        <section className="card card-pad" aria-label="Rating ledger">
-          <div className="eyebrow">Audit ledger</div>
-          <h2 className="display card-title">Rating applications</h2>
-          {db.ratingApplications.length === 0 ? (
-            <EmptyState
-              icon={<Activity size={18} />}
-              title="No rating ledger entries"
-              text="The append-only rating ledger is empty. Initial assessments, match applications, reversals, and replays will be recorded here once the rating phases begin."
-            />
-          ) : (
-            <div className="list-stack">
-              {db.ratingApplications.map((entry) => (
-                <div className="list-row static" key={entry.id}>
-                  <span className="list-main">
-                    <b>{ledgerNames.get(entry.playerId) ?? entry.playerId}</b>
-                    <span className="muted">
-                      {entry.kind} · {entry.ratingBefore.toFixed(2)} → {entry.ratingAfter.toFixed(2)} (Δ {entry.delta >= 0 ? "+" : ""}{entry.delta.toFixed(3)})
-                    </span>
-                  </span>
-                  <span className="chip">{formatTimestamp(entry.timestamp)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
-  );
 }
 
 // ————— Events —————

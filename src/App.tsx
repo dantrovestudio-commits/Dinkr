@@ -17,9 +17,9 @@ import Dialog from "./components/Dialog";
 import LiveSession from "./components/LiveSession";
 import {
   EventsView,
-  RatingsView,
   TournamentsView,
 } from "./components/ModuleShells";
+import RatingsPage from "./components/ratings/RatingsPage";
 import OpenPlayPage from "./components/openPlay/OpenPlayPage";
 import PlayersPage from "./components/players/PlayersPage";
 import RecoveryScreen from "./components/RecoveryScreen";
@@ -506,7 +506,7 @@ export default function App() {
             }
           />
         )}
-        {route === "ratings" && <RatingsView db={db} />}
+        {route === "ratings" && <RatingsPage db={db} runCommand={runCommand} />}
         {route === "events" && <EventsView db={db} />}
         {route === "tournaments" && <TournamentsView db={db} />}
         {route === "settings" && (
