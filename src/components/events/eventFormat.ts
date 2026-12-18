@@ -1,10 +1,19 @@
-import type { Event } from "../../domain/types";
+import type { Event, EventParticipantStatus } from "../../domain/types";
 
 export const EVENT_STATUS_LABEL: Record<Event["status"], string> = {
   planned: "Planned",
   active: "Active",
   completed: "Completed",
   cancelled: "Cancelled",
+};
+
+export const EVENT_PARTICIPANT_LABEL: Record<EventParticipantStatus, string> = {
+  registered: "Registered",
+  "checked-in": "Checked in",
+  late: "Late",
+  withdrawn: "Withdrawn",
+  "no-show": "No-show",
+  waitlisted: "Waitlisted",
 };
 
 export function formatEventDate(date: string): string {

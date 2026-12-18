@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createEvent, updateEvent, type EventInput } from '../../src/domain/commands/events';
+import {
+  addEventParticipant,
+  createEvent,
+  removeEventParticipant,
+  setEventParticipantStatus,
+  setEventStatus,
+  updateEvent,
+  type EventInput,
+} from '../../src/domain/commands/events';
 import type { CommandContext, CommandResult } from '../../src/domain/commands/result';
 import { deriveEventDetail, deriveEventList } from '../../src/domain/projections/eventBoard';
-import type { ClubDatabase } from '../../src/domain/types';
-import { validateClubDatabase } from '../../src/domain/validation';
-import { addMatch, addPlayer, freshDb } from './helpers/playerFixtures';
+import type { ClubDatabase, EventParticipantStatus } from '../../src/domain/types';import { validateClubDatabase } from '../../src/domain/validation';
+import { addMatch, addMatchApplication, addPlayer, freshDb } from './helpers/playerFixtures';
+import { applyClubBackup, createClubBackup, validateClubBackup } from '../../src/storage/clubDb';
+import { createMemoryLocalStorage } from './helpers/memoryLocalStorage';
 
 const NOW = '2026-12-18T10:00:00.000Z';
 let counter: number;
@@ -271,5 +280,255 @@ describe('event board projection (M8.1)', () => {
     deriveEventList(created.db);
     deriveEventDetail(created.db, created.value);
     expect(JSON.stringify(created.db)).toBe(before);
+  });
+});
+
+describe('event participant commands (M8.2)', () => {
+  function eventWithParticipant(status: EventParticipantStatus = 'registered') {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const db: ClubDatabase = {
+      ...added.db,
+      eventParticipants: added.db.eventParticipants.map((participant) =>
+        participant.id === added.value ? { ...participant, status } : participant,
+      ),
+    };
+    return { db, eventId: created.value, participantId: added.value };
+  }
+
+  it('registers an existing active player with audit refs', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    expect(added.db.eventParticipants[0]).toMatchObject({
+      id: added.value,
+      eventId: created.value,
+      playerId: 'p1',
+      status: 'registered',
+      registeredAt: NOW,
+      checkedInAt: null,
+    });
+    expect(added.db.activityLog.at(-1)).toMatchObject({
+      action: 'event.participant.add',
+      entityType: 'event-participant',
+      entityId: added.value,
+      beforeRef: null,
+      afterRef: 'registered',
+    });
+    expect(validateClubDatabase(added.db)).toEqual([]);
+  });
+
+  it('rejects duplicates, unknown references, inactive players and closed events', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    expect(addEventParticipant(added.db, { eventId: created.value, playerId: 'p1' }, ctx()).ok).toBe(false);
+    expect(addEventParticipant(added.db, { eventId: 'missing', playerId: 'p1' }, ctx()).ok).toBe(false);
+    expect(addEventParticipant(added.db, { eventId: created.value, playerId: 'missing' }, ctx()).ok).toBe(false);
+
+    const inactive = baseDb();
+    inactive.players[0].status = 'inactive';
+    expect(addEventParticipant(inactive, { eventId: created.value, playerId: 'p1' }, ctx()).ok).toBe(false);
+
+    const closed = created.db;
+    closed.events[0] = { ...closed.events[0], status: 'completed' };
+    expect(addEventParticipant(closed, { eventId: created.value, playerId: 'p1' }, ctx()).ok).toBe(false);
+  });
+
+  it('removes a participant without removing the club player', () => {
+    const { db, participantId } = eventWithParticipant('checked-in');
+    const removed = ok(removeEventParticipant(db, { participantId }, ctx()));
+    expect(removed.db.eventParticipants).toEqual([]);
+    expect(removed.db.players.map((player) => player.id)).toContain('p1');
+    expect(removed.db.activityLog.at(-1)).toMatchObject({
+      action: 'event.participant.remove',
+      beforeRef: 'checked-in',
+      afterRef: null,
+    });
+    expect(validateClubDatabase(removed.db)).toEqual([]);
+    expect(removeEventParticipant(removed.db, { participantId }, ctx()).ok).toBe(false);
+  });
+
+  it('supports every allowed transition and rejects every other pair', () => {
+    const statuses: EventParticipantStatus[] = ['registered', 'checked-in', 'late', 'withdrawn', 'no-show', 'waitlisted'];
+    for (const from of statuses) {
+      for (const to of statuses) {
+        const { db, participantId } = eventWithParticipant(from);
+        const outcome = setEventParticipantStatus(db, { participantId, status: to }, ctx());
+        if (from === to) {
+          expect(outcome.ok, `${from} -> ${to} no-op`).toBe(true);
+          if (outcome.ok) expect(outcome.db).toBe(db);
+          continue;
+        }
+        const allowed =
+          (from === 'registered' && ['checked-in', 'late', 'withdrawn', 'no-show'].includes(to)) ||
+          (from === 'checked-in' && ['registered', 'late', 'withdrawn', 'no-show'].includes(to)) ||
+          (from === 'late' && ['registered', 'checked-in', 'withdrawn', 'no-show'].includes(to)) ||
+          ((from === 'withdrawn' || from === 'no-show') && to === 'registered');
+        expect(outcome.ok, `${from} -> ${to}`).toBe(allowed);
+        if (outcome.ok) {
+          expect(outcome.db.eventParticipants[0].status).toBe(to);
+          expect(outcome.db.activityLog.at(-1)).toMatchObject({ beforeRef: from, afterRef: to });
+          expect(validateClubDatabase(outcome.db)).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('records check-in timestamps without erasing them on later results', () => {
+    const { db, participantId } = eventWithParticipant('registered');
+    let next = ok(setEventParticipantStatus(db, { participantId, status: 'checked-in' }, ctx())).db;
+    expect(next.eventParticipants[0].checkedInAt).toBe(NOW);
+
+    next = ok(setEventParticipantStatus(next, { participantId, status: 'late' }, ctx())).db;
+    expect(next.eventParticipants[0].checkedInAt).toBe(NOW);
+
+    next = ok(setEventParticipantStatus(next, { participantId, status: 'withdrawn', reason: 'Left early' }, ctx())).db;
+    expect(next.eventParticipants[0].checkedInAt).toBe(NOW);
+    expect(next.activityLog.at(-1)?.summary).toContain('Left early');
+
+    next = ok(setEventParticipantStatus(next, { participantId, status: 'registered' }, ctx())).db;
+    expect(next.eventParticipants[0].checkedInAt).toBeNull();
+  });
+
+  it('preserves waitlisted records and offers no waitlist operations', () => {
+    const { db, eventId, participantId } = eventWithParticipant('waitlisted');
+    const detail = deriveEventDetail(db, eventId)!;
+    expect(detail.participantCounts.waitlisted).toBe(1);
+    expect(detail.participants[0].participant.status).toBe('waitlisted');
+
+    expect(setEventParticipantStatus(db, { participantId, status: 'registered' }, ctx()).ok).toBe(false);
+    expect(setEventParticipantStatus(db, { participantId, status: 'checked-in' }, ctx()).ok).toBe(false);
+    // Duplicate registration is still rejected while the record exists.
+    expect(addEventParticipant(db, { eventId, playerId: 'p1' }, ctx()).ok).toBe(false);
+  });
+
+  it('allows capacity overflow because §18.4 is unresolved', () => {
+    const created = ok(createEvent(baseDb(), input({ capacity: 1 }), ctx()));
+    const first = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const second = ok(addEventParticipant(first.db, { eventId: created.value, playerId: 'p2' }, ctx()));
+    expect(second.db.eventParticipants).toHaveLength(2);
+    expect(deriveEventDetail(second.db, created.value)!.capacityNote).toMatch(/over capacity by 1/);
+  });
+
+  it('leaves the database unchanged after rejected participant commands', () => {
+    const { db, participantId } = eventWithParticipant('waitlisted');
+    const before = JSON.stringify(db);
+    expect(setEventParticipantStatus(db, { participantId, status: 'checked-in' }, ctx()).ok).toBe(false);
+    expect(addEventParticipant(db, { eventId: 'missing', playerId: 'p1' }, ctx()).ok).toBe(false);
+    expect(removeEventParticipant(db, { participantId: 'missing' }, ctx()).ok).toBe(false);
+    expect(JSON.stringify(db)).toBe(before);
+  });
+});
+
+describe('event lifecycle (M8.3)', () => {
+  function activeEvent() {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const active = ok(setEventStatus(added.db, { eventId: created.value, status: 'active' }, ctx()));
+    return { db: active.db, eventId: created.value, participantId: added.value };
+  }
+
+  it('starts and completes an event while preserving identity and history', () => {
+    const { db, eventId } = activeEvent();
+    const completed = ok(setEventStatus(db, { eventId, status: 'completed' }, ctx()));
+    const event = completed.db.events[0];
+    expect(event).toMatchObject({ id: eventId, status: 'completed', createdAt: NOW, linkedTournamentId: 't1' });
+    expect(completed.db.activityLog.at(-1)?.action).toBe('event.complete');
+    expect(deriveEventDetail(completed.db, eventId)?.linkedTournamentName).toBe('Winter Cup');
+    expect(completed.db.eventParticipants).toHaveLength(1);
+    expect(validateClubDatabase(completed.db)).toEqual([]);
+  });
+
+  it('cancels a planned or active event and keeps its records', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const cancelled = ok(setEventStatus(added.db, { eventId: created.value, status: 'cancelled' }, ctx()));
+    expect(cancelled.db.events[0].status).toBe('cancelled');
+    expect(cancelled.db.eventParticipants).toHaveLength(1);
+    expect(cancelled.db.activityLog.at(-1)?.action).toBe('event.cancel');
+
+    const { db, eventId } = activeEvent();
+    expect(ok(setEventStatus(db, { eventId, status: 'cancelled' }, ctx())).db.events[0].status).toBe('cancelled');
+  });
+
+  it('rejects invalid lifecycle transitions without changing the database', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const before = JSON.stringify(created.db);
+    // A planned event cannot complete directly, and terminal states cannot move.
+    expect(setEventStatus(created.db, { eventId: created.value, status: 'completed' }, ctx()).ok).toBe(false);
+    const active = ok(setEventStatus(created.db, { eventId: created.value, status: 'active' }, ctx()));
+    expect(setEventStatus(active.db, { eventId: created.value, status: 'planned' }, ctx()).ok).toBe(false);
+    const completed = ok(setEventStatus(active.db, { eventId: created.value, status: 'completed' }, ctx()));
+    expect(setEventStatus(completed.db, { eventId: created.value, status: 'active' }, ctx()).ok).toBe(false);
+    expect(setEventStatus(completed.db, { eventId: created.value, status: 'cancelled' }, ctx()).ok).toBe(false);
+    expect(JSON.stringify(created.db)).toBe(before);
+  });
+
+  it('treats a repeated status as a no-op and rejects unknown events', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const result = ok(setEventStatus(created.db, { eventId: created.value, status: 'planned' }, ctx()));
+    expect(result.db).toBe(created.db);
+    expect(setEventStatus(created.db, { eventId: 'missing', status: 'active' }, ctx()).ok).toBe(false);
+  });
+
+  it('makes completed events read-only for participants', () => {
+    const { db, eventId, participantId } = activeEvent();
+    const completed = ok(setEventStatus(db, { eventId, status: 'completed' }, ctx()));
+    expect(setEventParticipantStatus(completed.db, { participantId, status: 'checked-in' }, ctx()).ok).toBe(false);
+    expect(addEventParticipant(completed.db, { eventId, playerId: 'p2' }, ctx()).ok).toBe(false);
+    expect(removeEventParticipant(completed.db, { participantId }, ctx()).ok).toBe(false);
+    expect(deriveEventDetail(completed.db, eventId)?.participants).toHaveLength(1);
+  });
+});
+
+describe('event hardening (M8.4)', () => {
+  it('editing an event preserves participants, attendance and the linked tournament', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const checked = ok(setEventParticipantStatus(added.db, { participantId: added.value, status: 'checked-in' }, ctx()));
+    const updated = ok(
+      updateEvent(checked.db, { ...input({ name: 'Renamed Social' }), eventId: created.value }, ctx()),
+    );
+    expect(updated.db.events[0]).toMatchObject({
+      id: created.value,
+      name: 'Renamed Social',
+      linkedTournamentId: 't1',
+      createdAt: NOW,
+    });
+    expect(updated.db.eventParticipants).toEqual(checked.db.eventParticipants);
+  });
+
+  it('lifecycle changes never touch matches or ratings', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    addMatch(created.db, { id: 'm1', sideA: ['p1'], sideB: ['p2'], eligible: true });
+    addMatchApplication(created.db, 'm1', 'p1');
+    const before = {
+      matches: JSON.stringify(created.db.matches),
+      ledger: JSON.stringify(created.db.ratingApplications),
+      ratings: JSON.stringify(created.db.players.map((player) => player.rating)),
+    };
+
+    const active = ok(setEventStatus(created.db, { eventId: created.value, status: 'active' }, ctx()));
+    const completed = ok(setEventStatus(active.db, { eventId: created.value, status: 'completed' }, ctx()));
+    expect(JSON.stringify(completed.db.matches)).toBe(before.matches);
+    expect(JSON.stringify(completed.db.ratingApplications)).toBe(before.ledger);
+    expect(JSON.stringify(completed.db.players.map((player) => player.rating))).toBe(before.ratings);
+  });
+
+  it('round-trips an event and its participants through backup and restore', () => {
+    const created = ok(createEvent(baseDb(), input(), ctx()));
+    const added = ok(addEventParticipant(created.db, { eventId: created.value, playerId: 'p1' }, ctx()));
+    const backup = createClubBackup(added.db, '2026-12-18T12:00:00.000Z');
+    const check = validateClubBackup(JSON.stringify(backup));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+
+    const applied = applyClubBackup(check.backup, createMemoryLocalStorage());
+    expect(applied.ok).toBe(true);
+    expect(applied.db!.events[0]).toMatchObject({ id: created.value, name: 'Club Night', linkedTournamentId: 't1' });
+    expect(applied.db!.eventParticipants[0]).toMatchObject({
+      eventId: created.value,
+      playerId: 'p1',
+      status: 'registered',
+    });
   });
 });

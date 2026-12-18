@@ -5,7 +5,7 @@ import { deriveEventDetail, deriveEventList } from "../../domain/projections/eve
 import type { ClubDatabase, Event } from "../../domain/types";
 import EventDetail from "./EventDetail";
 import EventFormDialog from "./EventFormDialog";
-import { EVENT_STATUS_LABEL, eventDateParts, formatEventDate } from "./eventFormat";
+import { EVENT_PARTICIPANT_LABEL, EVENT_STATUS_LABEL, eventDateParts, formatEventDate } from "./eventFormat";
 
 export default function EventsPage({
   db,
@@ -19,7 +19,15 @@ export default function EventsPage({
   onSelectEvent: (eventId: string | null) => void;
 }) {
   const [form, setForm] = useState<{ event: Event | null } | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | Event["status"]>("all");
   const rows = deriveEventList(db);
+  const filteredRows = statusFilter === "all" ? rows : rows.filter((row) => row.event.status === statusFilter);
+  const statusCount = (status: Event["status"]) => rows.filter((row) => row.event.status === status).length;
+  const attendanceSummary = (row: (typeof rows)[number]) =>
+    (["checked-in", "late", "withdrawn", "no-show", "waitlisted"] as const)
+      .filter((status) => row.participantCounts[status] > 0)
+      .map((status) => `${row.participantCounts[status]} ${EVENT_PARTICIPANT_LABEL[status].toLowerCase()}`)
+      .join(" · ");
   const detail = selectedEventId ? deriveEventDetail(db, selectedEventId) : null;
   const upcoming = rows.filter((row) => row.upcoming).length;
 
@@ -44,6 +52,8 @@ export default function EventsPage({
           <div style={{ marginTop: 18 }}>
             <EventDetail
               detail={detail}
+              db={db}
+              runCommand={runCommand}
               onBack={() => onSelectEvent(null)}
               onEdit={() => setForm({ event: detail.event })}
             />
@@ -73,6 +83,21 @@ export default function EventsPage({
             </button>
           </div>
 
+          <div className="field" style={{ padding: "0 22px 14px", marginTop: 0 }}>
+            <label htmlFor="event-status-filter">Status</label>
+            <select
+              id="event-status-filter"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+            >
+              <option value="all">All events ({rows.length})</option>
+              <option value="planned">Planned ({statusCount("planned")})</option>
+              <option value="active">Active ({statusCount("active")})</option>
+              <option value="completed">Completed ({statusCount("completed")})</option>
+              <option value="cancelled">Cancelled ({statusCount("cancelled")})</option>
+            </select>
+          </div>
+
           {rows.length === 0 ? (
             <div className="empty-block" role="status">
               <span className="empty-ico" aria-hidden><CalendarDays size={18} /></span>
@@ -83,10 +108,19 @@ export default function EventsPage({
                 </p>
               </div>
             </div>
+          ) : filteredRows.length === 0 ? (
+            <div className="empty-block" role="status">
+              <span className="empty-ico" aria-hidden><CalendarDays size={18} /></span>
+              <div style={{ minWidth: 0 }}>
+                <b className="display">No events match this status</b>
+                <p className="muted">Choose a different status filter.</p>
+              </div>
+            </div>
           ) : (
             <div className="list-stack">
-              {rows.map((row) => {
+              {filteredRows.map((row) => {
                 const parts = eventDateParts(row.event.date);
+                const attendance = attendanceSummary(row);
                 return (
                   <button
                     type="button"
@@ -105,6 +139,7 @@ export default function EventsPage({
                         {formatEventDate(row.event.date)} · {row.event.startTime}
                         {row.event.endTime ? `–${row.event.endTime}` : ""} · {row.venueName ?? "No venue"} ·{" "}
                         {row.participantCount} participant{row.participantCount === 1 ? "" : "s"}
+                        {attendance ? ` · ${attendance}` : ""}
                         {row.linkedTournamentName ? ` · ${row.linkedTournamentName}` : ""}
                       </span>
                     </span>
