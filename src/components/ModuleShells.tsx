@@ -1,8 +1,5 @@
 import type { ReactNode } from "react";
 import {
-  CalendarDays,
-  Clock3,
-  MapPin,
   Swords,
 } from "lucide-react";
 import { deriveDashboardOverview } from "../domain/overview";
@@ -51,64 +48,6 @@ function formatLocalDate(date: string): string {
 
 function statusChip(status: string) {
   return <span className="chip">{status.replace(/-/g, " ")}</span>;
-}
-
-// ————— Events —————
-
-export function EventsView({ db }: { db: ClubDatabase }) {
-  const overview = deriveDashboardOverview(db);
-  const venueName = (id: string | null) =>
-    id ? db.venues.find((venue) => venue.id === id)?.name ?? "Unknown venue" : "Venue not assigned";
-
-  return (
-    <div className="view-enter">
-      <ModuleHeader
-        eyebrow="Module · Events"
-        title="Events"
-        intro="Club gatherings, friendly games, practice sessions, mini-tournaments, and special events. Event creation, participants, and attendance arrive in Phase 5."
-      >
-        <span className="chip lime"><CalendarDays size={13} /> {overview.eventsTotal} stored</span>
-        <span className="chip">{overview.upcomingEvents} upcoming</span>
-      </ModuleHeader>
-
-      <section className="card" aria-label="Stored events">
-        <div className="card-head spread">
-          <div style={{ minWidth: 0 }}>
-            <div className="eyebrow">Events</div>
-            <h2 className="display card-title">All stored events</h2>
-          </div>
-          <span className="chip">{db.eventParticipants.length} participant record{db.eventParticipants.length === 1 ? "" : "s"}</span>
-        </div>
-        {db.events.length === 0 ? (
-          <EmptyState
-            icon={<CalendarDays size={18} />}
-            title="No events stored yet"
-            text="No sample events are loaded. Event creation, registration, check-in, and attendance history arrive in Phase 5. Capacity and waitlist enforcement stay blocked until the event capacity policy (§18.4) is approved."
-          />
-        ) : (
-          <div className="list-stack">
-            {db.events.map((event) => (
-              <div className="list-row static" key={event.id}>
-                <span className="event-date compact">
-                  <b>{event.date.slice(8, 10) || "–"}</b>
-                  <span>{formatLocalDate(event.date).slice(0, 3).toUpperCase()}</span>
-                </span>
-                <span className="list-main">
-                  <b>{event.name}</b>
-                  <span className="muted">
-                    <Clock3 size={12} /> {formatLocalDate(event.date)} · {event.startTime}
-                    {event.endTime ? `–${event.endTime}` : ""} · <MapPin size={12} /> {venueName(event.venueId)}
-                    {event.type ? ` · ${event.type}` : ""}
-                  </span>
-                </span>
-                {statusChip(event.status)}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    </div>
-  );
 }
 
 // ————— Tournaments —————
