@@ -19,6 +19,8 @@ export function auditEntry(
   entityType: ActivityLog["entityType"],
   entityId: ID | null,
   summary: string,
+  beforeRef: string | null = null,
+  afterRef: string | null = null,
 ): ActivityLog {
   return {
     id: ctx.createId(),
@@ -27,8 +29,8 @@ export function auditEntry(
     entityType,
     entityId,
     summary,
-    beforeRef: null,
-    afterRef: null,
+    beforeRef,
+    afterRef,
   };
 }
 
