@@ -50,3 +50,17 @@ The built app is published at `https://dantrovestudio-commits.github.io/Dinkr/` 
 ## Your data
 
 Everything stays on the device (browser storage). Use the **Backups** card on the dashboard to save or restore a JSON backup. Backup files are git-ignored and must never be committed.
+
+## Matchmaking status
+
+Dinkr's Open Play matchmaking is **not automatic yet**. The PRD (§7.6 and §18.2) requires owner approval of:
+
+- maximum-games behavior (hard or soft),
+- the waiting-time definition,
+- priority weighting or lexicographic order,
+- minimum rest, if any,
+- tie-break order,
+- manual override policy,
+- singles-specific and mixed-format policy.
+
+Until those rules are approved, Dinkr provides eligibility, court capacity, raw priority data and dry-run validation of host-supplied proposals only. No pairing algorithm, weights, coefficients or automatic queue regeneration are implemented.

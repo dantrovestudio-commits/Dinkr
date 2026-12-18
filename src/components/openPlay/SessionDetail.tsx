@@ -10,6 +10,7 @@ import Dialog from "../Dialog";
 import MatchHost from "../matches/MatchHost";
 import AttendancePanel from "./AttendancePanel";
 import SessionCourtBoard from "./SessionCourtBoard";
+import MatchmakingReadinessCard from "./MatchmakingReadinessCard";
 import SessionSummaryCard from "./SessionSummaryCard";
 import { Issues } from "./openPlayUi";
 import { formatSessionDate, formatTimeRange, formatTimestamp } from "./sessionFormat";
@@ -278,6 +279,7 @@ export default function SessionDetail({
         </section>
 
         <SessionSummaryCard db={db} sessionId={session.id} />
+        <MatchmakingReadinessCard db={db} sessionId={session.id} />
       </div>
 
       {startTarget && (
