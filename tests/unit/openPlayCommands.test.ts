@@ -69,6 +69,27 @@ function input(overrides: Partial<OpenPlaySessionInput> = {}): OpenPlaySessionIn
   };
 }
 
+function withRoster(db: ClubDatabase, sessionId: string, playerIds: string[]): ClubDatabase {
+  return {
+    ...db,
+    sessionParticipants: [
+      ...db.sessionParticipants,
+      ...playerIds.map((playerId) => ({
+        id: `roster-${sessionId}-${playerId}`,
+        sessionId,
+        playerId,
+        status: 'present' as const,
+        arrivedAt: NOW,
+        lastAvailableAt: NOW,
+        departedAt: null,
+        notes: '',
+        createdAt: NOW,
+        updatedAt: NOW,
+      })),
+    ],
+  };
+}
+
 describe('Open Play session commands (M5.1)', () => {
   it('creates a planned one-time session with courts, scoring snapshot and rostered participants', () => {
     const result = ok(
@@ -160,10 +181,14 @@ describe('Open Play session commands (M5.1)', () => {
     const match = ok(
       createMatch(active.db, { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: SCORING }, ctx()),
     );
-    const scheduled: ClubDatabase = {
-      ...match.db,
-      matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value } : m)),
-    };
+    const scheduled: ClubDatabase = withRoster(
+      {
+        ...match.db,
+        matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value, category: "open-play" as const } : m)),
+      },
+      created.value,
+      ['p1', 'p2'],
+    );
     expect(setOpenPlaySessionStatus(scheduled, { sessionId: created.value, status: 'completed' }, ctx()).ok).toBe(false);
 
     const live = ok(startMatch(scheduled, { matchId: match.value, firstServer: 'A' }, ctx()));
@@ -179,10 +204,14 @@ describe('Open Play session commands (M5.1)', () => {
     const match = ok(
       createMatch(active.db, { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: SCORING }, ctx()),
     );
-    const withSession: ClubDatabase = {
-      ...match.db,
-      matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value } : m)),
-    };
+    const withSession: ClubDatabase = withRoster(
+      {
+        ...match.db,
+        matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value, category: "open-play" as const } : m)),
+      },
+      created.value,
+      ['p1', 'p2'],
+    );
     const live = ok(startMatch(withSession, { matchId: match.value, firstServer: 'A' }, ctx()));
 
     const paused = ok(setOpenPlaySessionPaused(live.db, { sessionId: created.value, paused: true }, ctx()));
@@ -205,10 +234,14 @@ describe('Open Play session commands (M5.1)', () => {
     const match = ok(
       createMatch(paused.db, { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: SCORING }, ctx()),
     );
-    const withSession: ClubDatabase = {
-      ...match.db,
-      matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value } : m)),
-    };
+    const withSession: ClubDatabase = withRoster(
+      {
+        ...match.db,
+        matches: match.db.matches.map((m) => (m.id === match.value ? { ...m, sessionId: created.value, category: "open-play" as const } : m)),
+      },
+      created.value,
+      ['p1', 'p2'],
+    );
     const outcome = startMatch(withSession, { matchId: match.value, firstServer: 'A' }, ctx());
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;

@@ -737,6 +737,25 @@ export function validateClubDatabase(value: unknown, options: ValidationOptions 
     if (m.courtId !== null && !courtById.has(m.courtId)) {
       issues.push({ path: `${path}.courtId`, message: `unknown court "${m.courtId}".` });
     }
+    if (m.sessionId !== null) {
+      const session = sessionById.get(m.sessionId);
+      if (session) {
+        if (m.category !== "open-play") {
+          issues.push({ path: `${path}.category`, message: "a session-linked match must use the open-play category." });
+        }
+        if (m.courtId !== null && !session.courtIds.includes(m.courtId)) {
+          issues.push({ path: `${path}.courtId`, message: "court is not assigned to this session." });
+        }
+        playerIds.forEach((playerId) => {
+          const rostered = db.sessionParticipants.some(
+            (participant) => participant.sessionId === m.sessionId && participant.playerId === playerId,
+          );
+          if (!rostered) {
+            issues.push({ path: `${path}.sides`, message: `player "${playerId}" is not on the session roster.` });
+          }
+        });
+      }
+    }
 
     const gameNumbers = m.games.map((g) => g.gameNumber);
     if (new Set(gameNumbers).size !== gameNumbers.length) {
@@ -786,6 +805,17 @@ export function validateClubDatabase(value: unknown, options: ValidationOptions 
       }
       activePlayerMatch.set(p.playerId, m.id);
     });
+  });
+
+  // A court can host only one in-progress match at a time.
+  const activeCourtMatch = new Map<string, string>();
+  db.matches.forEach((m) => {
+    if (m.status !== "in-progress" || m.courtId === null) return;
+    const existing = activeCourtMatch.get(m.courtId);
+    if (existing && existing !== m.id) {
+      issues.push({ path: `matches`, message: `court "${m.courtId}" is used by two simultaneous in-progress matches.` });
+    }
+    activeCourtMatch.set(m.courtId, m.id);
   });
 
   const versionKeys = new Set<string>();

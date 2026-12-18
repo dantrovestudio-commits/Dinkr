@@ -28,6 +28,12 @@ export interface SessionParticipantRow {
   divisionName: string | null;
 }
 
+export interface SessionCourtRow {
+  court: Court;
+  inProgress: Match | null;
+  queue: Match[];
+}
+
 export interface SessionDetailView {
   session: OpenPlaySession;
   paused: boolean;
@@ -36,6 +42,9 @@ export interface SessionDetailView {
   participants: SessionParticipantRow[];
   matches: SessionMatchCounts;
   matchList: Match[];
+  courtBoard: SessionCourtRow[];
+  unassignedQueue: Match[];
+  liveMatches: Match[];
 }
 
 const STATUS_ORDER: Record<OpenPlaySession["status"], number> = {
@@ -107,6 +116,19 @@ export function deriveSessionDetail(db: ClubDatabase, sessionId: ID): SessionDet
         a.createdAt.localeCompare(b.createdAt),
     );
 
+  const courtBoard: SessionCourtRow[] = courts.map((court) => ({
+    court,
+    inProgress:
+      matchList.find((match) => match.status === "in-progress" && match.courtId === court.id) ?? null,
+    queue: matchList.filter((match) => match.status === "scheduled" && match.courtId === court.id),
+  }));
+  const unassignedQueue = matchList.filter(
+    (match) =>
+      match.status === "scheduled" &&
+      (match.courtId === null || !courts.some((court) => court.id === match.courtId)),
+  );
+  const liveMatches = matchList.filter((match) => match.status === "in-progress");
+
   return {
     session,
     paused: isSessionPaused(db, session.id),
@@ -117,5 +139,8 @@ export function deriveSessionDetail(db: ClubDatabase, sessionId: ID): SessionDet
     participants,
     matches: countSessionMatches(matchList),
     matchList,
+    courtBoard,
+    unassignedQueue,
+    liveMatches,
   };
 }

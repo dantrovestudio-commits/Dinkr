@@ -15,6 +15,7 @@ import {
 import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
 import { validateRules } from "../scoring/sideOut";
 import { SESSION_PAUSE_ACTION, SESSION_RESUME_ACTION, isSessionPaused } from "../openPlayState";
+import { createMatch, startMatch, voidMatch } from "./matches";
 
 /**
  * Open Play session commands (PRD §6.2, §6.5, §7.9, §15.2).
@@ -285,4 +286,274 @@ export function setOpenPlaySessionPaused(
       : `Open Play session "${existing.name}" resumed.`,
   );
   return commit(db, undefined, [entry]);
+}
+
+// ————— Manual session match assignment and queue editing (M5.3) —————
+
+function compareQueue(
+  a: { scheduledOrder: number | null; createdAt: string },
+  b: { scheduledOrder: number | null; createdAt: string },
+): number {
+  return (
+    (a.scheduledOrder ?? Number.MAX_SAFE_INTEGER) - (b.scheduledOrder ?? Number.MAX_SAFE_INTEGER) ||
+    a.createdAt.localeCompare(b.createdAt)
+  );
+}
+
+function nextQueueOrder(db: ClubDatabase, sessionId: ID): number {
+  return (
+    db.matches
+      .filter((match) => match.sessionId === sessionId)
+      .reduce((max, match) => Math.max(max, match.scheduledOrder ?? 0), 0) + 1
+  );
+}
+
+/**
+ * Creates a scheduled session match using the session's scoring snapshot.
+ * Availability (present/late, active, roster membership) is enforced by the
+ * shared match-assignment validation.
+ */
+export function createSessionMatch(
+  db: ClubDatabase,
+  input: {
+    sessionId: ID;
+    courtId: ID | null;
+    format: MatchFormat;
+    sideA: ID[];
+    sideB: ID[];
+    scheduledOrder?: number | null;
+  },
+  ctx: CommandContext,
+): CommandResult<ID> {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("sessionId", "Start the session before assigning matches.")]);
+  }
+  if (isSessionPaused(db, session.id)) {
+    return commandFailed([commandIssue("sessionId", "Resume the session before assigning matches.")]);
+  }
+  if (input.format !== session.format) {
+    return commandFailed([
+      commandIssue("format", `This session uses ${session.format}; create a ${session.format} match instead.`),
+    ]);
+  }
+  if (!session.scoringSnapshot) {
+    return commandFailed([commandIssue("scoring", "This session has no scoring configuration.")]);
+  }
+  const scoringIssues = [];
+  if (session.scoringSnapshot.mode !== "side-out") {
+    scoringIssues.push(commandIssue("scoring", "Traditional side-out scoring is the only supported mode."));
+  }
+  for (const message of validateRules(session.scoringSnapshot)) {
+    scoringIssues.push(commandIssue("scoring", message));
+  }
+  if (scoringIssues.length > 0) return commandFailed(scoringIssues);
+
+  return createMatch(
+    db,
+    {
+      format: input.format,
+      sideA: input.sideA,
+      sideB: input.sideB,
+      scoring: { ...session.scoringSnapshot },
+      category: "open-play",
+      sessionId: session.id,
+      courtId: input.courtId,
+      scheduledOrder: input.scheduledOrder ?? nextQueueOrder(db, session.id),
+    },
+    ctx,
+  );
+}
+
+/** Applies a complete new order to the session's scheduled queue. */
+export function reorderSessionQueue(
+  db: ClubDatabase,
+  input: { sessionId: ID; orderedMatchIds: ID[] },
+  ctx: CommandContext,
+): CommandResult {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("sessionId", "Only an active session's queue can be reordered.")]);
+  }
+  if (isSessionPaused(db, session.id)) {
+    return commandFailed([commandIssue("sessionId", "Resume the session before editing its queue.")]);
+  }
+  const scheduled = db.matches
+    .filter((match) => match.sessionId === session.id && match.status === "scheduled")
+    .sort(compareQueue);
+  const currentIds = scheduled.map((match) => match.id);
+  const requested = input.orderedMatchIds;
+  if (
+    requested.length !== currentIds.length ||
+    new Set(requested).size !== requested.length ||
+    !requested.every((id) => currentIds.includes(id))
+  ) {
+    return commandFailed([
+      commandIssue("orderedMatchIds", "The new order must contain every scheduled match exactly once."),
+    ]);
+  }
+  if (currentIds.every((id, index) => id === requested[index])) return unchanged(db, undefined);
+
+  const matches = db.matches.map((match) => {
+    const index = requested.indexOf(match.id);
+    return index >= 0 ? { ...match, scheduledOrder: index + 1, updatedAt: ctx.now } : match;
+  });
+  return commit({ ...db, matches }, undefined, [
+    audit(
+      ctx,
+      "session.queue-reorder",
+      "open-play-session",
+      session.id,
+      `Scheduled queue reordered for "${session.name}".`,
+    ),
+  ]);
+}
+
+/** Voids one scheduled session match with a required reason; the record is kept. */
+export function voidScheduledSessionMatch(
+  db: ClubDatabase,
+  input: { matchId: ID; reason: string },
+  ctx: CommandContext,
+): CommandResult {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.sessionId === null) {
+    return commandFailed([commandIssue("matchId", "This match is not part of an Open Play session.")]);
+  }
+  if (match.status !== "scheduled") {
+    return commandFailed([commandIssue("matchId", "Only a scheduled match can be removed from the queue.")]);
+  }
+  const session = db.openPlaySessions.find((candidate) => candidate.id === match.sessionId);
+  if (!session || session.status === "completed" || session.status === "cancelled") {
+    return commandFailed([commandIssue("matchId", "A closed session's queue cannot be changed.")]);
+  }
+  return voidMatch(db, input, ctx);
+}
+
+/**
+ * Starts one scheduled session match after checking session lifecycle, pause,
+ * court availability and player availability. Scoring conflicts are also
+ * enforced by database validation.
+ */
+export function startSessionMatch(
+  db: ClubDatabase,
+  input: { matchId: ID; firstServer: "A" | "B" },
+  ctx: CommandContext,
+): CommandResult {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.sessionId === null) {
+    return commandFailed([commandIssue("matchId", "This match is not part of an Open Play session.")]);
+  }
+  if (match.status !== "scheduled") {
+    return commandFailed([commandIssue("matchId", "Only a scheduled match can be started.")]);
+  }
+  const session = db.openPlaySessions.find((candidate) => candidate.id === match.sessionId);
+  if (!session) return commandFailed([commandIssue("matchId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("matchId", "Start the session before starting a match.")]);
+  }
+  if (isSessionPaused(db, session.id)) {
+    return commandFailed([commandIssue("matchId", "Resume the session before starting a match.")]);
+  }
+  if (match.courtId === null) {
+    return commandFailed([commandIssue("matchId", "Assign a court before starting this match.")]);
+  }
+  if (db.matches.some((candidate) => candidate.status === "in-progress" && candidate.courtId === match.courtId)) {
+    return commandFailed([commandIssue("matchId", "This court already has a match in progress.")]);
+  }
+  for (const entry of [...match.sides.A.players, ...match.sides.B.players]) {
+    const player = db.players.find((candidate) => candidate.id === entry.playerId);
+    if (!player || player.status !== "active") {
+      return commandFailed([commandIssue("matchId", `"${entry.name}" is inactive; resolve the assignment first.`)]);
+    }
+    const participant = db.sessionParticipants.find(
+      (candidate) => candidate.sessionId === session.id && candidate.playerId === entry.playerId,
+    );
+    if (!participant) {
+      return commandFailed([commandIssue("matchId", `"${entry.name}" is not on the session roster.`)]);
+    }
+    if (participant.status !== "present" && participant.status !== "late") {
+      return commandFailed([
+        commandIssue("matchId", `"${entry.name}" is not available (${participant.status}); resolve attendance first.`),
+      ]);
+    }
+    const inAnotherMatch = db.matches.some(
+      (candidate) =>
+        candidate.status === "in-progress" &&
+        candidate.id !== match.id &&
+        [...candidate.sides.A.players, ...candidate.sides.B.players].some((p) => p.playerId === entry.playerId),
+    );
+    if (inAnotherMatch) {
+      return commandFailed([commandIssue("matchId", `"${entry.name}" is already in an in-progress match.`)]);
+    }
+  }
+  return startMatch(db, { matchId: match.id, firstServer: input.firstServer }, ctx);
+}
+
+/**
+ * Completes an Active session. In-progress matches must be finished or voided
+ * first; remaining scheduled matches must be explicitly resolved (voided with
+ * a reason) in the same transaction. No match or audit history is discarded.
+ */
+export function completeSession(
+  db: ClubDatabase,
+  input: { sessionId: ID; resolutionReason?: string },
+  ctx: CommandContext,
+): CommandResult {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("sessionId", "Only an active session can be completed.")]);
+  }
+  const sessionMatches = db.matches.filter((match) => match.sessionId === session.id);
+  if (sessionMatches.some((match) => match.status === "in-progress")) {
+    return commandFailed([
+      commandIssue("status", "Finish or void every in-progress match before completing the session."),
+    ]);
+  }
+
+  const scheduled = sessionMatches.filter((match) => match.status === "scheduled");
+  let base = db;
+  const activity = [];
+  if (scheduled.length > 0) {
+    const reason = input.resolutionReason?.trim() ?? "";
+    if (!reason) {
+      return commandFailed([
+        commandIssue(
+          "resolutionReason",
+          `${scheduled.length} scheduled match(es) remain. Void them with a reason or start them first.`,
+        ),
+      ]);
+    }
+    const ids = new Set(scheduled.map((match) => match.id));
+    const entry = audit(
+      ctx,
+      "session.queue-resolved",
+      "open-play-session",
+      session.id,
+      `${scheduled.length} scheduled match(es) voided when completing "${session.name}": ${reason}`,
+    );
+    base = {
+      ...db,
+      matches: db.matches.map((match) =>
+        ids.has(match.id)
+          ? { ...match, status: "void" as const, voidReason: reason, voidedAt: ctx.now, updatedAt: ctx.now }
+          : match,
+      ),
+      activityLog: [...db.activityLog, entry],
+    };
+    activity.push(entry);
+  }
+
+  const completed = setOpenPlaySessionStatus(base, { sessionId: session.id, status: "completed" }, ctx);
+  if (!completed.ok) return completed;
+  return {
+    ok: true,
+    db: completed.db,
+    value: undefined,
+    activity: [...activity, ...completed.activity],
+  };
 }

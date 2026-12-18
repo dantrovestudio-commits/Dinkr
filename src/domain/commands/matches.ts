@@ -16,7 +16,7 @@ import {
   type CommandContext,
   type CommandResult,
 } from "./result";
-import { auditEntry as audit, commitDatabase as commit } from "./helpers";
+import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
 import { isSessionPaused } from "../openPlayState";
 import {
   createInitialState,
@@ -117,6 +117,71 @@ export interface CreateMatchInput {
   scoring: ScoringConfig;
   category?: MatchCategory;
   notes?: string;
+  /** Optional Open Play context; both are validated against the session. */
+  sessionId?: ID | null;
+  courtId?: ID | null;
+  scheduledOrder?: number | null;
+}
+
+export interface MatchAssignmentInput {
+  format: MatchFormat;
+  sideA: ID[];
+  sideB: ID[];
+  sessionId?: ID | null;
+  courtId?: ID | null;
+  scheduledOrder?: number | null;
+  /** Players already in the match: they may stay even if no longer available. */
+  existingPlayerIds?: ID[];
+}
+
+/**
+ * Shared assignment validation for creating and editing scheduled matches.
+ * Session-linked matches must use players who are on that session's roster and
+ * currently present/late; a court must exist and belong to the session.
+ */
+export function validateMatchAssignment(db: ClubDatabase, input: MatchAssignmentInput) {
+  const issues = [...validateSides(db, input.format, input.sideA, input.sideB)];
+  const sessionId = input.sessionId ?? null;
+  const courtId = input.courtId ?? null;
+  const scheduledOrder = input.scheduledOrder ?? null;
+  const existingPlayerIds = new Set(input.existingPlayerIds ?? []);
+
+  if (scheduledOrder !== null && (!Number.isInteger(scheduledOrder) || scheduledOrder < 0)) {
+    issues.push(commandIssue("scheduledOrder", "Queue position must be a whole number of at least 0."));
+  }
+  if (courtId !== null && !db.courts.some((court) => court.id === courtId)) {
+    issues.push(commandIssue("courtId", "Choose an existing court."));
+  }
+
+  if (sessionId !== null) {
+    const session = db.openPlaySessions.find((candidate) => candidate.id === sessionId);
+    if (!session) {
+      issues.push(commandIssue("sessionId", "Unknown Open Play session."));
+    } else if (courtId !== null && !session.courtIds.includes(courtId)) {
+      issues.push(commandIssue("courtId", "That court is not assigned to this session."));
+    }
+    for (const playerId of [...input.sideA, ...input.sideB]) {
+      const player = db.players.find((candidate) => candidate.id === playerId);
+      const participant = db.sessionParticipants.find(
+        (candidate) => candidate.sessionId === sessionId && candidate.playerId === playerId,
+      );
+      if (!participant) {
+        issues.push(commandIssue("players", `"${player?.fullName ?? playerId}" is not on the session roster.`));
+      } else if (
+        participant.status !== "present" &&
+        participant.status !== "late" &&
+        !existingPlayerIds.has(playerId)
+      ) {
+        issues.push(
+          commandIssue(
+            "players",
+            `"${player?.fullName ?? playerId}" is not available for assignment (${participant.status}).`,
+          ),
+        );
+      }
+    }
+  }
+  return issues;
 }
 
 export function createMatch(
@@ -124,17 +189,23 @@ export function createMatch(
   input: CreateMatchInput,
   ctx: CommandContext,
 ): CommandResult<ID> {
+  const sessionId = input.sessionId ?? null;
+  const courtId = input.courtId ?? null;
+  const scheduledOrder = input.scheduledOrder ?? null;
+  const category = input.category ?? "standalone";
   const issues = [
-    ...validateSides(db, input.format, input.sideA, input.sideB),
+    ...validateMatchAssignment(db, { ...input, sessionId, courtId, scheduledOrder }),
     ...validateScoringConfig(input.scoring),
   ];
+  if (sessionId !== null && category !== "open-play") {
+    issues.push(commandIssue("category", "A session-linked match must use the open-play category."));
+  }
   if (issues.length > 0) return commandFailed(issues);
 
-  const category = input.category ?? "standalone";
   const match: Match = {
     id: ctx.createId(),
     category,
-    sessionId: null,
+    sessionId,
     eventId: null,
     tournamentId: null,
     format: input.format,
@@ -145,8 +216,8 @@ export function createMatch(
     scoring: { ...input.scoring },
     games: [],
     winner: null,
-    courtId: null,
-    scheduledOrder: null,
+    courtId,
+    scheduledOrder,
     status: "scheduled",
     ratingEligibility: defaultRatingEligibility(category),
     resultVersion: 0,
@@ -167,6 +238,61 @@ export function createMatch(
       "match",
       match.id,
       `Match created: ${match.sides.A.label} vs ${match.sides.B.label} (${match.format}).`,
+    ),
+  ]);
+}
+
+/** Edits only an unstarted match; scoring, format and session context are immutable. */
+export function updateScheduledMatch(
+  db: ClubDatabase,
+  input: { matchId: ID; sideA: ID[]; sideB: ID[]; courtId: ID | null; scheduledOrder: number | null },
+  ctx: CommandContext,
+): CommandResult {
+  const existing = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!existing) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (existing.status !== "scheduled") {
+    return commandFailed([commandIssue("matchId", "Only a scheduled match can be edited.")]);
+  }
+  const issues = validateMatchAssignment(db, {
+    format: existing.format,
+    sideA: input.sideA,
+    sideB: input.sideB,
+    sessionId: existing.sessionId,
+    courtId: input.courtId,
+    scheduledOrder: input.scheduledOrder,
+    existingPlayerIds: [...existing.sides.A.players, ...existing.sides.B.players].map((p) => p.playerId),
+  });
+  if (issues.length > 0) return commandFailed(issues);
+
+  const sides = {
+    A: sideOf(db, input.sideA, "Side A"),
+    B: sideOf(db, input.sideB, "Side B"),
+  };
+  if (
+    JSON.stringify(existing.sides) === JSON.stringify(sides) &&
+    existing.courtId === input.courtId &&
+    existing.scheduledOrder === input.scheduledOrder
+  ) {
+    return unchanged(db, undefined);
+  }
+  const matches = db.matches.map((candidate) =>
+    candidate.id === existing.id
+      ? {
+          ...candidate,
+          sides,
+          courtId: input.courtId,
+          scheduledOrder: input.scheduledOrder,
+          updatedAt: ctx.now,
+        }
+      : candidate,
+  );
+  return commit({ ...db, matches }, undefined, [
+    audit(
+      ctx,
+      "match.update",
+      "match",
+      existing.id,
+      `Scheduled match updated: ${sides.A.label} vs ${sides.B.label}.`,
     ),
   ]);
 }

@@ -52,6 +52,7 @@ export default function OpenPlayPage({
           <div style={{ marginTop: 18 }}>
             <SessionDetail
               detail={detail}
+              db={db}
               runCommand={runCommand}
               onBack={() => onSelectSession(null)}
               onEdit={() => setForm({ session: detail.session })}

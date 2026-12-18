@@ -21,7 +21,7 @@ import { deriveClubDashboard } from "../domain/projections/dashboard";
 import type { ClubDatabase } from "../domain/types";
 import type { ModuleRoute, RouteParams } from "../hooks/useHashRoute";
 import MatchesCard from "./matches/MatchesCard";
-import LiveMatchView from "./matches/LiveMatchView";
+import MatchHost from "./matches/MatchHost";
 import { Avatar } from "./ui";
 
 /**
@@ -85,7 +85,7 @@ export default function Dashboard({
 
   if (activeMatchId) {
     return (
-      <LiveMatchView
+      <MatchHost
         db={db}
         matchId={activeMatchId}
         runCommand={runCommand}

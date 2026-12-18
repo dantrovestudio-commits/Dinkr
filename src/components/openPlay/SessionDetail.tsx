@@ -3,10 +3,14 @@ import { ArrowLeft, Pause, Pencil, Play, Power, Square } from "lucide-react";
 import { createCommandContext } from "../../app/commandContext";
 import type { RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
-import { setOpenPlaySessionPaused, setOpenPlaySessionStatus } from "../../domain/commands/openPlay";
+import { setOpenPlaySessionPaused, setOpenPlaySessionStatus, startSessionMatch, completeSession } from "../../domain/commands/openPlay";
 import type { SessionDetailView } from "../../domain/projections/sessionBoard";
-import type { OpenPlaySessionStatus } from "../../domain/types";
+import type { ClubDatabase, Match, OpenPlaySessionStatus, SideId } from "../../domain/types";
 import Dialog from "../Dialog";
+import MatchHost from "../matches/MatchHost";
+import AttendancePanel from "./AttendancePanel";
+import SessionCourtBoard from "./SessionCourtBoard";
+import SessionSummaryCard from "./SessionSummaryCard";
 import { Issues } from "./openPlayUi";
 import { formatSessionDate, formatTimeRange, formatTimestamp } from "./sessionFormat";
 
@@ -19,16 +23,18 @@ const STATUS_LABEL: Record<OpenPlaySessionStatus, string> = {
 
 export default function SessionDetail({
   detail,
+  db,
   runCommand,
   onBack,
   onEdit,
 }: {
   detail: SessionDetailView;
+  db: ClubDatabase;
   runCommand: RunCommand;
   onBack: () => void;
   onEdit: () => void;
 }) {
-  const { session, paused, venueName, courts, participants, matches, matchList } = detail;
+  const { session, paused, venueName, courts, matches, matchList } = detail;
   const [issues, setIssues] = useState<CommandIssue[]>([]);
   const [confirmation, setConfirmation] = useState<{
     title: string;
@@ -39,7 +45,46 @@ export default function SessionDetail({
   } | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const messageId = useId();
+  const completeMessageId = useId();
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [startTarget, setStartTarget] = useState<Match | null>(null);
+  const [firstServer, setFirstServer] = useState<SideId>("A");
+  const [startIssues, setStartIssues] = useState<CommandIssue[]>([]);
+  const [completeOpen, setCompleteOpen] = useState(false);
+  const [resolutionReason, setResolutionReason] = useState("");
+  const [completeIssues, setCompleteIssues] = useState<CommandIssue[]>([]);
   const editable = session.status === "planned" || session.status === "active";
+
+  if (activeMatchId) {
+    return (
+      <MatchHost
+        db={db}
+        matchId={activeMatchId}
+        runCommand={runCommand}
+        onExit={() => setActiveMatchId(null)}
+      />
+    );
+  }
+
+  const startNow = () => {
+    if (!startTarget) return;
+    const outcome = runCommand((current) =>
+      startSessionMatch(current, { matchId: startTarget.id, firstServer }, createCommandContext()),
+    );
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      const id = startTarget.id;
+      setStartTarget(null);
+      setActiveMatchId(id);
+      return;
+    }
+    setStartIssues(
+      outcome.status === "invalid"
+        ? outcome.issues
+        : outcome.status === "save-failed"
+          ? [{ path: "", message: outcome.error }]
+          : [],
+    );
+  };
 
   const run = (command: Parameters<RunCommand>[0]) => {
     const outcome = runCommand(command);
@@ -66,13 +111,9 @@ export default function SessionDetail({
       return;
     }
     if (status === "completed") {
-      setConfirmation({
-        title: "Complete this session?",
-        message: "This is blocked while matches are live or still scheduled.",
-        confirmLabel: "Complete session",
-        tone: "primary",
-        action: apply,
-      });
+      setCompleteIssues([]);
+      setResolutionReason("");
+      setCompleteOpen(true);
       return;
     }
     apply();
@@ -81,6 +122,28 @@ export default function SessionDetail({
   const togglePause = () => {
     run((db) =>
       setOpenPlaySessionPaused(db, { sessionId: session.id, paused: !paused }, createCommandContext()),
+    );
+  };
+
+  const completeNow = () => {
+    const outcome = runCommand((current) =>
+      completeSession(
+        current,
+        { sessionId: session.id, resolutionReason: detail.matches.scheduled > 0 ? resolutionReason : undefined },
+        createCommandContext(),
+      ),
+    );
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      setCompleteOpen(false);
+      setCompleteIssues([]);
+      return;
+    }
+    setCompleteIssues(
+      outcome.status === "invalid"
+        ? outcome.issues
+        : outcome.status === "save-failed"
+          ? [{ path: "", message: outcome.error }]
+          : [],
     );
   };
 
@@ -152,6 +215,19 @@ export default function SessionDetail({
       </section>
 
       <div className="module-grid">
+        <SessionCourtBoard
+          db={db}
+          detail={detail}
+          runCommand={runCommand}
+          onOpenMatch={setActiveMatchId}
+          onStartMatch={(matchId) => {
+            const match = detail.matchList.find((candidate) => candidate.id === matchId) ?? null;
+            if (!match) return;
+            setStartIssues([]);
+            setFirstServer("A");
+            setStartTarget(match);
+          }}
+        />
         <section className="card card-pad" aria-label="Session scoring configuration">
           <div className="eyebrow">Scoring snapshot</div>
           <h3 className="display card-title">Match rules</h3>
@@ -170,32 +246,7 @@ export default function SessionDetail({
           </p>
         </section>
 
-        <section className="card" aria-label="Session roster">
-          <div className="card-head spread">
-            <div style={{ minWidth: 0 }}>
-              <div className="eyebrow">Roster</div>
-              <h3 className="display card-title">{participants.length} participant{participants.length === 1 ? "" : "s"}</h3>
-            </div>
-          </div>
-          {participants.length === 0 ? (
-            <p className="muted module-note" style={{ padding: "0 22px 18px" }}>No players on the roster yet.</p>
-          ) : (
-            <div className="list-stack">
-              {participants.map(({ participant, playerName, divisionName }) => (
-                <div className="list-row static" key={participant.id}>
-                  <span className="list-main">
-                    <b>{playerName}</b>
-                    <span className="muted">{divisionName ?? "Unknown division"}</span>
-                  </span>
-                  <span className="chip">{participant.status.replace(/-/g, " ")}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="muted module-note" style={{ padding: "0 22px 18px" }}>
-            Attendance states and roster changes are managed in the next phase.
-          </p>
-        </section>
+        <AttendancePanel db={db} sessionId={session.id} runCommand={runCommand} />
 
         <section className="card card-pad" aria-label="Session matches">
           <div className="eyebrow">Matches</div>
@@ -225,7 +276,78 @@ export default function SessionDetail({
             </div>
           )}
         </section>
+
+        <SessionSummaryCard db={db} sessionId={session.id} />
       </div>
+
+      {startTarget && (
+        <Dialog
+          open
+          onClose={() => setStartTarget(null)}
+          eyebrow="Start match"
+          title={`${startTarget.sides.A.label} vs ${startTarget.sides.B.label}`}
+        >
+          <div className="field">
+            <label htmlFor="session-first-server">First serve</label>
+            <select
+              id="session-first-server"
+              value={firstServer}
+              onChange={(event) => setFirstServer(event.target.value as SideId)}
+            >
+              <option value="A">{startTarget.sides.A.label}</option>
+              <option value="B">{startTarget.sides.B.label}</option>
+            </select>
+          </div>
+          <Issues issues={startIssues} />
+          <div className="dialog-actions">
+            <span className="dialog-spacer" />
+            <button type="button" className="btn btn-ghost" onClick={() => setStartTarget(null)}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={startNow}>Start match</button>
+          </div>
+        </Dialog>
+      )}
+
+      {completeOpen && (
+        <Dialog open onClose={() => setCompleteOpen(false)} eyebrow="Complete session" title="Complete this session?" ariaDescribedBy={completeMessageId}>
+          <p id={completeMessageId} className="dialog-text">
+            The session becomes read-only. Completed match history and attendance records are preserved.
+          </p>
+          <dl className="kv-list">
+            <div><dt>In-progress matches</dt><dd>{detail.matches.inProgress}</dd></div>
+            <div><dt>Scheduled matches</dt><dd>{detail.matches.scheduled}</dd></div>
+            <div><dt>Completed matches</dt><dd>{detail.matches.completed}</dd></div>
+          </dl>
+          {detail.matches.inProgress > 0 ? (
+            <div className="rule-note">
+              <b>Resolve live matches first.</b> Finish or void every in-progress match before completing the session.
+            </div>
+          ) : detail.matches.scheduled > 0 ? (
+            <>
+              <div className="rule-note">
+                <b>{detail.matches.scheduled} scheduled match(es) will be voided.</b> Their records and this reason stay in
+                audit history.
+              </div>
+              <div className="field">
+                <label htmlFor="resolution-reason">Reason for voiding remaining scheduled matches</label>
+                <input id="resolution-reason" type="text" value={resolutionReason} onChange={(event) => setResolutionReason(event.target.value)} />
+              </div>
+            </>
+          ) : null}
+          <Issues issues={completeIssues} />
+          <div className="dialog-actions">
+            <span className="dialog-spacer" />
+            <button type="button" className="btn btn-ghost" onClick={() => setCompleteOpen(false)}>Keep session open</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={completeNow}
+              disabled={detail.matches.inProgress > 0 || (detail.matches.scheduled > 0 && !resolutionReason.trim())}
+            >
+              Complete session
+            </button>
+          </div>
+        </Dialog>
+      )}
 
       {confirmation && (
         <Dialog
