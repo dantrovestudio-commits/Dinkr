@@ -15,7 +15,7 @@ import {
 import Dashboard from "./components/Dashboard";
 import Dialog from "./components/Dialog";
 import LiveSession from "./components/LiveSession";
-import { TournamentsView } from "./components/ModuleShells";
+import TournamentsPage from "./components/tournaments/TournamentsPage";
 import EventsPage from "./components/events/EventsPage";
 import RatingsPage from "./components/ratings/RatingsPage";
 import OpenPlayPage from "./components/openPlay/OpenPlayPage";
@@ -513,7 +513,16 @@ export default function App() {
             onSelectEvent={(eventId) => navigate("events", eventId ? { event: eventId } : undefined)}
           />
         )}
-        {route === "tournaments" && <TournamentsView db={db} />}
+        {route === "tournaments" && (
+          <TournamentsPage
+            db={db}
+            runCommand={runCommand}
+            selectedTournamentId={params.tournament || null}
+            onSelectTournament={(tournamentId) =>
+              navigate("tournaments", tournamentId ? { tournament: tournamentId } : undefined)
+            }
+          />
+        )}
         {route === "settings" && (
           <SettingsPage
             db={db}
