@@ -483,6 +483,8 @@ a { color: inherit; text-decoration: none; }
 .field input[type="date"]:focus, .field input[type="time"]:focus, .field input[type="number"]:focus { border-color: var(--ink); background: #fff; }
 .checkbox-grid { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 4px; }
 .checkbox-grid label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
+.round-block { border-top: 1px solid var(--paper-2); padding: 14px 22px; }
+.round-block:first-child { border-top: none; }
 .radio-list { display: flex; flex-direction: column; gap: 10px; }
 .radio-list label { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--ink-soft); }
 .field textarea {

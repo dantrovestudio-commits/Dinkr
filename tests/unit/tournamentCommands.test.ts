@@ -1,15 +1,16 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+﻿import { beforeEach, describe, expect, it } from 'vitest';
 import {
   addTournamentEntry,
   createTournament,
+  generateRoundRobin,
   removeTournamentEntry,
   updateTournament,
   updateTournamentEntry,
   type TournamentInput,
 } from '../../src/domain/commands/tournaments';
 import type { CommandContext, CommandResult } from '../../src/domain/commands/result';
-import { deriveTournamentDetail, deriveTournamentList } from '../../src/domain/projections/tournamentBoard';
-import type { ClubDatabase, ScoringConfig, TournamentFormat } from '../../src/domain/types';
+import { deriveRoundRobin, deriveTournamentDetail, deriveTournamentList } from '../../src/domain/projections/tournamentBoard';
+import type { ClubDatabase, Match, ScoringConfig, TournamentFormat, TournamentMatchReference } from '../../src/domain/types';
 import { validateClubDatabase } from '../../src/domain/validation';
 import { applyClubBackup, createClubBackup, validateClubBackup } from '../../src/storage/clubDb';
 import { addPlayer, freshDb } from './helpers/playerFixtures';
@@ -289,5 +290,268 @@ describe('tournament backup compatibility (M9.1)', () => {
     expect(applied.ok).toBe(true);
     expect(applied.db!.tournaments[0]).toMatchObject({ id: tournamentId, name: 'Winter Classic', status: 'draft' });
     expect(applied.db!.tournamentEntries[0]).toMatchObject({ tournamentId, name: 'Team One', seed: 1 });
+  });
+});
+
+function playersDb(): ClubDatabase {
+  const db = baseDb();
+  for (const id of ['p6', 'p7', 'p8', 'p9', 'p10']) addPlayer(db, id, { fullName: `Player ${id}` });
+  return db;
+}
+
+function addEntries(
+  db: ClubDatabase,
+  tournamentId: string,
+  entries: Array<{ playerIds: string[]; name: string; seed: number | null }>,
+): ClubDatabase {
+  let current = db;
+  for (const entry of entries) {
+    current = ok(addTournamentEntry(current, { tournamentId, ...entry }, ctx())).db;
+  }
+  return current;
+}
+
+describe('round robin generation (M9.2)', () => {
+  it('generates a complete deterministic fixture set for fixed doubles', () => {
+    const created = ok(
+      createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()),
+    );
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+      { playerIds: ['p6', 'p7'], name: 'Team C', seed: null },
+      { playerIds: ['p8', 'p9'], name: 'Team D', seed: null },
+    ]);
+
+    const generated = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    expect(generated.value).toEqual({ rounds: 3, matches: 6, byes: 0 });
+    expect(generated.db.matches.filter((m) => m.tournamentId === created.value)).toHaveLength(6);
+    expect(generated.db.tournamentMatchReferences.filter((r) => r.tournamentId === created.value)).toHaveLength(6);
+    expect(generated.db.tournamentEntries).toHaveLength(4);
+    expect(generated.db.activityLog.at(-1)?.action).toBe('tournament.round-robin.generate');
+
+    const match = generated.db.matches.find((m) => m.tournamentId === created.value)!;
+    expect(match).toMatchObject({ category: 'tournament', status: 'scheduled', courtId: null, scheduledOrder: null });
+    expect(match.ratingEligibility.eligible).toBe(false);
+    expect(match.sides.A.players).toHaveLength(2);
+
+    const view = deriveRoundRobin(generated.db, created.value)!;
+    expect(view).toMatchObject({ generated: true, totalRounds: 3, totalMatches: 6, stale: false, hasResults: false });
+    expect(view.rounds.every((round) => round.matches.length === 2 && round.byeEntryName === null)).toBe(true);
+    expect(validateClubDatabase(generated.db)).toEqual([]);
+  });
+
+  it('distributes one BYE per round and per entry for an odd roster', () => {
+    const created = ok(
+      createTournament(playersDb(), input({ format: 'singles', entryMode: 'singles', tournamentFormat: 'round-robin' }), ctx()),
+    );
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1'], name: 'Entry 1', seed: null },
+      { playerIds: ['p2'], name: 'Entry 2', seed: null },
+      { playerIds: ['p3'], name: 'Entry 3', seed: null },
+      { playerIds: ['p4'], name: 'Entry 4', seed: null },
+      { playerIds: ['p6'], name: 'Entry 5', seed: null },
+    ]);
+    const generated = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    expect(generated.value).toEqual({ rounds: 5, matches: 10, byes: 5 });
+
+    const view = deriveRoundRobin(generated.db, created.value)!;
+    expect(view.rounds).toHaveLength(5);
+    const byes = view.rounds.map((round) => round.byeEntryName);
+    expect(byes.every((bye) => bye !== null)).toBe(true);
+    expect(new Set(byes).size).toBe(5);
+    for (const round of view.rounds) expect(round.matches).toHaveLength(2);
+  });
+
+  it('respects manual seed ordering without rating-based seeding', () => {
+    const created = ok(
+      createTournament(playersDb(), input({ format: 'singles', entryMode: 'singles', tournamentFormat: 'round-robin' }), ctx()),
+    );
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1'], name: 'Entry P1', seed: 2 },
+      { playerIds: ['p2'], name: 'Entry P2', seed: 1 },
+      { playerIds: ['p3'], name: 'Entry P3', seed: null },
+    ]);
+    const view = deriveRoundRobin(ok(generateRoundRobin(db, { tournamentId: created.value }, ctx())).db, created.value)!;
+    // Ordered [seed 1, seed 2, unseeded]: round 1 pairs seed2 with unseeded and byes seed1.
+    expect(view.rounds[0].matches[0]).toMatchObject({ sideAName: 'Entry P1', sideBName: 'Entry P3' });
+    expect(view.rounds[0].byeEntryName).toBe('Entry P2');
+  });
+
+  it('rejects unsupported formats, missing scoring, closed tournaments and short rosters', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+    ]);
+    const patch = (next: ClubDatabase): ClubDatabase => next;
+    expect(generateRoundRobin(patch({ ...db, tournaments: db.tournaments.map((t) => ({ ...t, tournamentFormat: 'swiss' })) }), { tournamentId: created.value }, ctx()).ok).toBe(false);
+    expect(generateRoundRobin(patch({ ...db, tournaments: db.tournaments.map((t) => ({ ...t, scoringSnapshot: null })) }), { tournamentId: created.value }, ctx()).ok).toBe(false);
+    expect(generateRoundRobin(patch({ ...db, tournaments: db.tournaments.map((t) => ({ ...t, status: 'in-progress' as const })) }), { tournamentId: created.value }, ctx()).ok).toBe(false);
+
+    const short = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const one = addEntries(short.db, short.value, [{ playerIds: ['p1', 'p2'], name: 'Only', seed: null }]);
+    expect(generateRoundRobin(one, { tournamentId: short.value }, ctx()).ok).toBe(false);
+  });
+
+  it('rejects duplicate seeds, inactive players and invalid entries without mutating data', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: 1 },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: 2 },
+    ]);
+
+    const duplicateSeeds: ClubDatabase = {
+      ...db,
+      tournamentEntries: db.tournamentEntries.map((entry) => ({ ...entry, seed: 1 })),
+    };
+    const before = JSON.stringify(duplicateSeeds);
+    expect(generateRoundRobin(duplicateSeeds, { tournamentId: created.value }, ctx()).ok).toBe(false);
+    expect(JSON.stringify(duplicateSeeds)).toBe(before);
+
+    const inactive: ClubDatabase = {
+      ...db,
+      players: db.players.map((player) => (player.id === 'p1' ? { ...player, status: 'inactive' as const } : player)),
+    };
+    expect(generateRoundRobin(inactive, { tournamentId: created.value }, ctx()).ok).toBe(false);
+
+    const missingPlayer: ClubDatabase = {
+      ...db,
+      tournamentEntries: db.tournamentEntries.map((entry) =>
+        entry.name === 'Team A' ? { ...entry, playerIds: ['p1', 'ghost'] } : entry,
+      ),
+    };
+    expect(generateRoundRobin(missingPlayer, { tournamentId: created.value }, ctx()).ok).toBe(false);
+  });
+
+  it('protects existing fixtures, snapshots on replacement and blocks regeneration after results', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+      { playerIds: ['p6', 'p7'], name: 'Team C', seed: null },
+    ]);
+    const first = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    expect(generateRoundRobin(first.db, { tournamentId: created.value }, ctx()).ok).toBe(false);
+
+    const replaced = ok(generateRoundRobin(first.db, { tournamentId: created.value, replaceExisting: true }, ctx()));
+    expect(replaced.db.tournamentSnapshots).toHaveLength(1);
+    expect(replaced.db.tournamentSnapshots[0].operation).toBe('round-robin-regenerate');
+    expect(replaced.db.matches.filter((m) => m.tournamentId === created.value)).toHaveLength(3);
+    expect(replaced.db.tournamentMatchReferences.filter((r) => r.tournamentId === created.value)).toHaveLength(3);
+
+    const withResult: ClubDatabase = {
+      ...replaced.db,
+      matches: replaced.db.matches.map((match, index) =>
+        index === 0 ? { ...match, status: 'void' as const, voidReason: 'Test', voidedAt: NOW } : match,
+      ),
+    };
+    expect(generateRoundRobin(withResult, { tournamentId: created.value, replaceExisting: true }, ctx()).ok).toBe(false);
+  });
+
+  it('marks stored fixtures stale when the active roster changes', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+    ]);
+    const generated = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    expect(deriveRoundRobin(generated.db, created.value)!.stale).toBe(false);
+
+    const withExtra = ok(
+      addTournamentEntry(generated.db, { tournamentId: created.value, playerIds: ['p6', 'p7'], name: 'Team C', seed: null }, ctx()),
+    ).db;
+    const view = deriveRoundRobin(withExtra, created.value)!;
+    expect(view.stale).toBe(true);
+    expect(view.totalMatches).toBe(1);
+    expect(view.expectedMatches).toBe(3);
+    expect(view.staleReason).toMatch(/roster changed/i);
+  });
+
+  it('produces identical fixtures for identical inputs', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+      { playerIds: ['p6', 'p7'], name: 'Team C', seed: null },
+    ]);
+    const run = () => {
+      counter = 0;
+      return ok(generateRoundRobin(db, { tournamentId: created.value }, ctx())).db;
+    };
+    const first = run();
+    const second = run();
+    expect(first.matches).toEqual(second.matches);
+    expect(first.tournamentMatchReferences).toEqual(second.tournamentMatchReferences);
+  });
+
+  it('round-trips generated fixtures through backup and restore', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+    ]);
+    const generated = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    const backup = createClubBackup(generated.db, '2026-12-18T12:00:00.000Z');
+    const check = validateClubBackup(JSON.stringify(backup));
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+    const applied = applyClubBackup(check.backup, createMemoryLocalStorage());
+    expect(applied.ok).toBe(true);
+    expect(applied.db!.tournamentMatchReferences.filter((r) => r.tournamentId === created.value)).toHaveLength(1);
+    expect(applied.db!.matches.filter((m) => m.tournamentId === created.value)).toHaveLength(1);
+    expect(deriveRoundRobin(applied.db!, created.value)!.totalRounds).toBe(1);
+  });
+
+  it('replaces only round-robin fixtures and preserves unrelated tournament data', () => {
+    const created = ok(createTournament(playersDb(), input({ tournamentFormat: 'round-robin' }), ctx()));
+    const db = addEntries(created.db, created.value, [
+      { playerIds: ['p1', 'p2'], name: 'Team A', seed: null },
+      { playerIds: ['p3', 'p4'], name: 'Team B', seed: null },
+      { playerIds: ['p6', 'p7'], name: 'Team C', seed: null },
+    ]);
+    const first = ok(generateRoundRobin(db, { tournamentId: created.value }, ctx()));
+    const entries = first.db.tournamentEntries.filter((entry) => entry.tournamentId === created.value);
+    const template = first.db.matches.find((match) => match.tournamentId === created.value)!;
+
+    const unrelatedMatch: Match = { ...template, id: 'manual-final' };
+    const unrelatedRef: TournamentMatchReference = {
+      id: 'manual-final-ref',
+      tournamentId: created.value,
+      matchId: 'manual-final',
+      stage: 'final',
+      round: 1,
+      poolId: null,
+      slotA: { type: 'entrant', entryId: entries[0].id },
+      slotB: { type: 'entrant', entryId: entries[1].id },
+    };
+    const withUnrelated: ClubDatabase = {
+      ...first.db,
+      matches: [...first.db.matches, unrelatedMatch],
+      tournamentMatchReferences: [...first.db.tournamentMatchReferences, unrelatedRef],
+    };
+    const oldRoundRobinIds = first.db.tournamentMatchReferences
+      .filter((reference) => reference.tournamentId === created.value && reference.stage === 'round-robin')
+      .map((reference) => reference.matchId);
+    expect(oldRoundRobinIds).toHaveLength(3);
+
+    const regenerated = ok(
+      generateRoundRobin(withUnrelated, { tournamentId: created.value, replaceExisting: true }, ctx()),
+    );
+    expect(regenerated.db.matches.some((match) => match.id === 'manual-final')).toBe(true);
+    expect(regenerated.db.tournamentMatchReferences.some((reference) => reference.id === 'manual-final-ref')).toBe(true);
+    expect(regenerated.db.matches.filter((match) => oldRoundRobinIds.includes(match.id))).toEqual([]);
+    const newRoundRobin = regenerated.db.tournamentMatchReferences.filter(
+      (reference) => reference.tournamentId === created.value && reference.stage === 'round-robin',
+    );
+    expect(newRoundRobin).toHaveLength(3);
+    expect(newRoundRobin.some((reference) => oldRoundRobinIds.includes(reference.matchId))).toBe(false);
+
+    // The snapshot still captures the complete pre-replacement state.
+    const snapshot = regenerated.db.tournamentSnapshots.at(-1)!;
+    expect(snapshot.payload.tournament.id).toBe(created.value);
+    expect(snapshot.payload.matches.some((match) => match.id === 'manual-final')).toBe(true);
+    expect(snapshot.payload.matchReferences.some((reference) => reference.id === 'manual-final-ref')).toBe(true);
+    expect(snapshot.payload.matches.some((match) => oldRoundRobinIds.includes(match.id))).toBe(true);
   });
 });

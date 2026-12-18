@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import type { ClubDatabase } from '../../src/domain/types';
 import { addPlayer, freshDb } from '../unit/helpers/playerFixtures';
@@ -219,5 +220,95 @@ test.describe('M9.1 tournament foundation', () => {
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
+  });
+});
+
+test.describe('M9.2 round robin engine', () => {
+  function clubWithRoundRobinRoster(): ClubDatabase {
+    const db = clubWithSetup();
+    db.tournaments.push({
+      id: 't1', name: 'Round Robin Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
+      courtIds: ['c1', 'c2'], format: 'singles', tournamentFormat: 'round-robin', entryMode: 'singles',
+      scoringSnapshot: { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 },
+      seedingConfig: {}, qualificationRules: {}, status: 'draft', rosterLockedAt: null, notes: '',
+      createdAt: NOW, updatedAt: NOW,
+    });
+    ['p1', 'p2', 'p3', 'p4', 'p5'].forEach((playerId, index) => {
+      db.tournamentEntries.push({
+        id: `te${index + 1}`, tournamentId: 't1', name: `Entry ${index + 1}`, playerIds: [playerId],
+        seed: null, poolId: null, status: 'active', checkedInAt: null, replacementAudit: [],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    return db;
+  }
+
+  test('generates, displays, regenerates and restores round robin fixtures', async ({ page }) => {
+    await seed(page, clubWithRoundRobinRoster());
+    await page.goto('./#/tournaments?tournament=t1');
+    const panel = page.locator('section[aria-label="Round Robin fixtures"]');
+    await expect(panel).toContainText('Not generated');
+
+    await panel.getByRole('button', { name: 'Generate Round Robin' }).click();
+    await page.getByRole('dialog', { name: 'Generate Round Robin fixtures?' }).getByRole('button', { name: 'Generate fixtures' }).click();
+    await expect(panel).toContainText('Generated');
+    await expect(panel.locator('.round-block')).toHaveCount(5);
+    await expect(panel).toContainText('10 match(es)');
+    await expect(panel).toContainText('BYE:');
+
+    await page.reload();
+    await expect(panel.locator('.round-block')).toHaveCount(5);
+
+    // A roster change makes stored fixtures visibly stale.
+    await page.locator('section[aria-label="Tournament entries"]').getByRole('button', { name: 'Add entry' }).click();
+    const entryDialog = page.getByRole('dialog', { name: 'Add entry' });
+    await entryDialog.getByLabel('Player 1').selectOption('p6');
+    await entryDialog.getByRole('button', { name: 'Add entry' }).click();
+    await expect(entryDialog).toHaveCount(0);
+    await expect(panel).toContainText('Out of date');
+
+    // Explicit replacement regenerates an even roster with no BYEs.
+    await panel.getByRole('button', { name: 'Regenerate Round Robin' }).click();
+    await page.getByRole('dialog', { name: 'Replace the existing fixtures?' }).getByRole('button', { name: 'Replace fixtures' }).click();
+    await expect(panel).toContainText('15 match(es)');
+    await expect(panel.locator('.round-block')).toHaveCount(5);
+    await expect(panel).not.toContainText('BYE:');
+
+    // Fixtures survive a real backup/restore round trip through the UI.
+    await page.locator('.nav-pill').getByRole('button', { name: 'Settings', exact: true }).click();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Save backup' }).click();
+    const download = await downloadPromise;
+    const content = readFileSync((await download.path())!, 'utf8');
+    const chooserPromise = page.waitForEvent('filechooser');
+    await page.locator('.backup-card').getByRole('button', { name: 'Restore backup' }).click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(content, 'utf8') });
+    const restoreDialog = page.getByRole('dialog', { name: 'Restore this backup?' });
+    await restoreDialog.getByRole('button', { name: 'Restore backup', exact: true }).click();
+    await expect(restoreDialog).toHaveCount(0);
+
+    await page.goto('./#/tournaments?tournament=t1');
+    await expect(page.locator('section[aria-label="Round Robin fixtures"] .round-block')).toHaveCount(5);
+  });
+
+  test('explains why generation is unavailable without offering a dead action', async ({ page }) => {
+    const db = clubWithSetup();
+    db.tournaments.push({
+      id: 't2', name: 'Incomplete Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
+      courtIds: [], format: 'singles', tournamentFormat: 'round-robin', entryMode: 'singles',
+      scoringSnapshot: null, seedingConfig: {}, qualificationRules: {}, status: 'draft',
+      rosterLockedAt: null, notes: '', createdAt: NOW, updatedAt: NOW,
+    });
+    db.tournamentEntries.push({
+      id: 'te1', tournamentId: 't2', name: 'Only Entry', playerIds: ['p1'], seed: null,
+      poolId: null, status: 'active', checkedInAt: null, replacementAudit: [], createdAt: NOW, updatedAt: NOW,
+    });
+    await seed(page, db);
+    await page.goto('./#/tournaments?tournament=t2');
+    const panel = page.locator('section[aria-label="Round Robin fixtures"]');
+    await expect(panel).toContainText('Configure scoring in tournament setup first');
+    await expect(panel).toContainText('Add at least two active entries');
+    await expect(panel.getByRole('button', { name: 'Generate Round Robin' })).toBeDisabled();
   });
 });
