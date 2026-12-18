@@ -8,6 +8,7 @@ import type { TournamentDetailView } from "../../domain/projections/tournamentBo
 import { deriveRoundRobin } from "../../domain/projections/tournamentBoard";
 import type { ClubDatabase } from "../../domain/types";
 import Dialog from "../Dialog";
+import MatchResultDialog from "./MatchResultDialog";
 
 /**
  * Round Robin generation and round-by-round view. It generates fixtures only:
@@ -27,6 +28,10 @@ export default function RoundRobinPanel({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [issues, setIssues] = useState<CommandIssue[]>([]);
   const messageId = useId();
+  const [resultMatchId, setResultMatchId] = useState<string | null>(null);
+  const resultMatch = resultMatchId
+    ? (db.matches.find((match) => match.id === resultMatchId) ?? null)
+    : null;
 
   const blockedReasons: string[] = [];
   if (tournament.tournamentFormat !== "round-robin") {
@@ -131,17 +136,38 @@ export default function RoundRobinPanel({
                 <span className="chip">{round.matches.length} match(es)</span>
               </div>
               <div className="list-stack" style={{ marginTop: 8 }}>
-                {round.matches.map((entry) => (
-                  <div className="list-row static" key={entry.reference.id}>
-                    <span className="list-main">
-                      <b>{entry.sideAName} vs {entry.sideBName}</b>
-                      <span className="muted">
-                        {entry.match ? entry.match.status.replace(/-/g, " ") : "Missing match record"}
-                        {entry.match?.winner ? ` · won by ${entry.match.winner === "A" ? entry.sideAName : entry.sideBName}` : ""}
+                {round.matches.map((entry) => {
+                  const match = entry.match;
+                  const scoreText =
+                    match && match.games.length > 0
+                      ? match.games.map((game) => `${game.scoreA}–${game.scoreB}`).join(", ")
+                      : null;
+                  return (
+                    <div className="list-row settings-row" key={entry.reference.id}>
+                      <span className="list-main">
+                        <b>{entry.sideAName} vs {entry.sideBName}</b>
+                        <span className="muted">
+                          {match ? match.status.replace(/-/g, " ") : "Missing match record"}
+                          {scoreText ? ` · ${scoreText}` : ""}
+                          {match?.winner
+                            ? ` · won by ${match.winner === "A" ? entry.sideAName : entry.sideBName}`
+                            : ""}
+                        </span>
                       </span>
-                    </span>
-                  </div>
-                ))}
+                      {match?.status === "scheduled" ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary sm"
+                          onClick={() => setResultMatchId(match.id)}
+                        >
+                          Record result
+                        </button>
+                      ) : (
+                        match && <span className="chip">{match.status.replace(/-/g, " ")}</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {round.byeEntryName && (
                 <p className="muted module-note" style={{ marginTop: 8 }}>
@@ -151,6 +177,10 @@ export default function RoundRobinPanel({
             </div>
           ))}
         </div>
+      )}
+
+      {resultMatch && (
+        <MatchResultDialog match={resultMatch} runCommand={runCommand} onClose={() => setResultMatchId(null)} />
       )}
 
       {confirmOpen && (

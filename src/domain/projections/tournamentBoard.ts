@@ -132,6 +132,7 @@ export interface RoundRobinMatchView {
 export interface RoundRobinRoundView {
   round: number;
   matches: RoundRobinMatchView[];
+  byeEntryId: ID | null;
   byeEntryName: string | null;
 }
 
@@ -189,10 +190,12 @@ export function deriveRoundRobin(db: ClubDatabase, tournamentId: ID): RoundRobin
         matches.flatMap(({ reference }) => [entrantId(reference, "slotA"), entrantId(reference, "slotB")]),
       );
       const unused = entries.filter((entry) => !used.has(entry.id));
+      const byeEntry = entries.length % 2 === 1 && unused.length === 1 ? unused[0] : null;
       return {
         round,
         matches,
-        byeEntryName: entries.length % 2 === 1 && unused.length === 1 ? unused[0].name : null,
+        byeEntryId: byeEntry?.id ?? null,
+        byeEntryName: byeEntry?.name ?? null,
       };
     });
 

@@ -5,6 +5,7 @@
   Match,
   MatchCategory,
   MatchFormat,
+  MatchGame,
   MatchResultVersion,
   RatingEligibility,
   ScoringConfig,
@@ -20,6 +21,8 @@ import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unc
 import { isSessionPaused } from "../openPlayState";
 import {
   createInitialState,
+  gamesNeeded,
+  hasWonGame,
   readEngineSession,
   reduceSideOut,
   snapshotFields,
@@ -535,5 +538,130 @@ export function voidMatch(
   };
   return commit(next, undefined, [
     audit(ctx, "match.void", "match", match.id, `Match voided: ${reason}`),
+  ]);
+}
+
+// ————— Direct result recording for tournament matches (M9.3) —————
+
+export interface RecordedGameInput {
+  scoreA: number;
+  scoreB: number;
+}
+
+/**
+ * Records a final result for a scheduled tournament match using the match's
+ * own stored scoring rules. Only the first result is accepted: correction
+ * policy is unresolved (§18.9), so completed results stay protected.
+ */
+export function recordMatchResult(
+  db: ClubDatabase,
+  input: { matchId: ID; games: RecordedGameInput[] },
+  ctx: CommandContext,
+): CommandResult<{ winner: SideId; games: MatchGame[] }> {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.tournamentId === null) {
+    return commandFailed([commandIssue("matchId", "Only tournament matches can record a result this way.")]);
+  }
+  if (!db.tournaments.some((tournament) => tournament.id === match.tournamentId)) {
+    return commandFailed([commandIssue("matchId", "The match's tournament is missing.")]);
+  }
+  if (match.status === "completed") {
+    return commandFailed([
+      commandIssue("matchId", "This match already has a result. Result correction is not approved yet."),
+    ]);
+  }
+  if (match.status !== "scheduled") {
+    return commandFailed([commandIssue("matchId", "Only a scheduled match can receive a result.")]);
+  }
+  if (db.liveMatchSnapshots.some((snapshot) => snapshot.matchId === match.id)) {
+    return commandFailed([
+      commandIssue("matchId", "This match has live scoring state; finish it through the scoring screen or void it."),
+    ]);
+  }
+  const ruleIssues = validateRules(match.scoring);
+  if (ruleIssues.length > 0) {
+    return commandFailed(ruleIssues.map((message) => commandIssue("scoring", message)));
+  }
+  if (!Array.isArray(input.games) || input.games.length === 0) {
+    return commandFailed([commandIssue("games", "Enter at least one game score.")]);
+  }
+  if (input.games.length > match.scoring.bestOf) {
+    return commandFailed([
+      commandIssue("games", `A best-of-${match.scoring.bestOf} match cannot have more than ${match.scoring.bestOf} games.`),
+    ]);
+  }
+
+  const needed = gamesNeeded(match.scoring.bestOf);
+  let winsA = 0;
+  let winsB = 0;
+  const games: MatchGame[] = [];
+  for (let index = 0; index < input.games.length; index += 1) {
+    const { scoreA, scoreB } = input.games[index];
+    if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0) {
+      return commandFailed([commandIssue("games", `Game ${index + 1} needs whole, non-negative scores.`)]);
+    }
+    if (scoreA === scoreB) {
+      return commandFailed([commandIssue("games", `Game ${index + 1} cannot end in a tie.`)]);
+    }
+    if (winsA >= needed || winsB >= needed) {
+      return commandFailed([commandIssue("games", "A game cannot follow a decided match.")]);
+    }
+    const winner: SideId = scoreA > scoreB ? "A" : "B";
+    if (!hasWonGame(Math.max(scoreA, scoreB), Math.min(scoreA, scoreB), match.scoring)) {
+      return commandFailed([
+        commandIssue(
+          "games",
+          `Game ${index + 1} (${scoreA}–${scoreB}) is not a valid winning score for target ${match.scoring.targetScore}${match.scoring.winByTwo ? " with win by 2" : ""}.`,
+        ),
+      ]);
+    }
+    if (winner === "A") winsA += 1;
+    else winsB += 1;
+    games.push({ gameNumber: index + 1, scoreA, scoreB, winner });
+  }
+  if (winsA !== needed && winsB !== needed) {
+    return commandFailed([commandIssue("games", `The match is not finished: one side needs ${needed} game win(s).`)]);
+  }
+
+  const winner: SideId = winsA > winsB ? "A" : "B";
+  const version: MatchResultVersion = {
+    id: ctx.createId(),
+    matchId: match.id,
+    version: 1,
+    games,
+    winner,
+    correctionReason: null,
+    timestamp: ctx.now,
+    hostLabel: null,
+  };
+  const matches = db.matches.map((candidate) =>
+    candidate.id === match.id
+      ? {
+          ...candidate,
+          status: "completed" as const,
+          games,
+          winner,
+          completedAt: ctx.now,
+          resultVersion: 1,
+          updatedAt: ctx.now,
+        }
+      : candidate,
+  );
+  const next: ClubDatabase = {
+    ...db,
+    matches,
+    matchResultVersions: [...db.matchResultVersions, version],
+  };
+  return commit(next, { winner, games }, [
+    audit(
+      ctx,
+      "match.result-record",
+      "match",
+      match.id,
+      `Result recorded for ${match.sides.A.label} vs ${match.sides.B.label}: ${games
+        .map((game) => `${game.scoreA}–${game.scoreB}`)
+        .join(", ")}. No rating was applied.`,
+    ),
   ]);
 }

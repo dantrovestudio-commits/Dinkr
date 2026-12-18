@@ -9,6 +9,7 @@ import type { ClubDatabase } from "../../domain/types";
 import Dialog from "../Dialog";
 import TournamentEntryDialog from "./TournamentEntryDialog";
 import RoundRobinPanel from "./RoundRobinPanel";
+import TournamentStandingsCard from "./TournamentStandingsCard";
 import {
   ENTRY_MODE_LABEL,
   TOURNAMENT_FORMAT_LABEL,
@@ -110,6 +111,7 @@ export default function TournamentDetail({
 
       <div className="module-grid">
         <RoundRobinPanel db={db} detail={detail} runCommand={runCommand} />
+        <TournamentStandingsCard db={db} tournamentId={tournament.id} />
 
         <section className="card" aria-label="Tournament entries">
           <div className="card-head spread">
