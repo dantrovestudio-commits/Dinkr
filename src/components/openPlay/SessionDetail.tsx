@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ArrowLeft, Pause, Pencil, Play, Power, Square } from "lucide-react";
 import { createCommandContext } from "../../app/commandContext";
 import type { RunCommand } from "../../app/executeCommand";
@@ -6,6 +6,7 @@ import type { CommandIssue } from "../../domain/commands/result";
 import { setOpenPlaySessionPaused, setOpenPlaySessionStatus } from "../../domain/commands/openPlay";
 import type { SessionDetailView } from "../../domain/projections/sessionBoard";
 import type { OpenPlaySessionStatus } from "../../domain/types";
+import Dialog from "../Dialog";
 import { Issues } from "./openPlayUi";
 import { formatSessionDate, formatTimeRange, formatTimestamp } from "./sessionFormat";
 
@@ -29,6 +30,15 @@ export default function SessionDetail({
 }) {
   const { session, paused, venueName, courts, participants, matches, matchList } = detail;
   const [issues, setIssues] = useState<CommandIssue[]>([]);
+  const [confirmation, setConfirmation] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: "danger" | "primary";
+    action: () => void;
+  } | null>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const messageId = useId();
   const editable = session.status === "planned" || session.status === "active";
 
   const run = (command: Parameters<RunCommand>[0]) => {
@@ -43,19 +53,29 @@ export default function SessionDetail({
   };
 
   const changeStatus = (status: OpenPlaySessionStatus) => {
-    if (
-      status === "cancelled" &&
-      !window.confirm("Cancel this session? The record is kept and no matches are changed.")
-    ) {
+    const apply = () =>
+      run((db) => setOpenPlaySessionStatus(db, { sessionId: session.id, status }, createCommandContext()));
+    if (status === "cancelled") {
+      setConfirmation({
+        title: "Cancel this session?",
+        message: "The record is kept and no matches are changed.",
+        confirmLabel: "Cancel session",
+        tone: "danger",
+        action: apply,
+      });
       return;
     }
-    if (
-      status === "completed" &&
-      !window.confirm("Complete this session? This is blocked while matches are live or still scheduled.")
-    ) {
+    if (status === "completed") {
+      setConfirmation({
+        title: "Complete this session?",
+        message: "This is blocked while matches are live or still scheduled.",
+        confirmLabel: "Complete session",
+        tone: "primary",
+        action: apply,
+      });
       return;
     }
-    run((db) => setOpenPlaySessionStatus(db, { sessionId: session.id, status }, createCommandContext()));
+    apply();
   };
 
   const togglePause = () => {
@@ -206,6 +226,36 @@ export default function SessionDetail({
           )}
         </section>
       </div>
+
+      {confirmation && (
+        <Dialog
+          open
+          onClose={() => setConfirmation(null)}
+          eyebrow="Confirm"
+          title={confirmation.title}
+          ariaDescribedBy={messageId}
+          initialFocusRef={cancelRef}
+        >
+          <p id={messageId} className="dialog-text">{confirmation.message}</p>
+          <div className="dialog-actions">
+            <span className="dialog-spacer" />
+            <button ref={cancelRef} type="button" className="btn btn-ghost" onClick={() => setConfirmation(null)}>
+              Keep session
+            </button>
+            <button
+              type="button"
+              className={confirmation.tone === "danger" ? "btn btn-danger" : "btn btn-primary"}
+              onClick={() => {
+                const action = confirmation.action;
+                setConfirmation(null);
+                action();
+              }}
+            >
+              {confirmation.confirmLabel}
+            </button>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }

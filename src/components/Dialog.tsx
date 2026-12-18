@@ -26,6 +26,8 @@ export interface DialogProps {
   title?: ReactNode;
   /** Accessible name used when the content supplies its own visual heading. */
   ariaLabel?: string;
+  /** ID of an element that describes the dialog (e.g. a description paragraph). */
+  ariaDescribedBy?: string;
   eyebrow?: string;
   children: ReactNode;
   className?: string;
@@ -45,6 +47,7 @@ export default function Dialog({
   onClose,
   title,
   ariaLabel,
+  ariaDescribedBy,
   eyebrow,
   children,
   className,
@@ -138,6 +141,7 @@ export default function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={hasHeader ? titleId : undefined}
+        aria-describedby={ariaDescribedBy}
         aria-label={hasHeader ? undefined : ariaLabel}
         tabIndex={-1}
       >

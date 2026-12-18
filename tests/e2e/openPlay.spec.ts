@@ -120,14 +120,14 @@ test.describe('M5.1 Open Play session foundation', () => {
     await expect(page.locator('.module-chips')).toContainText('2 active');
 
     await page.getByRole('button', { name: 'Open session Session One' }).click();
-    page.once('dialog', (dialog) => void dialog.accept());
     await detail(page).getByRole('button', { name: 'Complete' }).click();
+    await page.getByRole('dialog', { name: 'Complete this session?' }).getByRole('button', { name: 'Complete session' }).click();
     await expect(detail(page)).toContainText('Completed');
     await page.getByRole('button', { name: 'All sessions' }).click();
 
     await page.getByRole('button', { name: 'Open session Session Two' }).click();
-    page.once('dialog', (dialog) => void dialog.accept());
     await detail(page).getByRole('button', { name: 'Cancel session' }).click();
+    await page.getByRole('dialog', { name: 'Cancel this session?' }).getByRole('button', { name: 'Cancel session' }).click();
     await expect(detail(page)).toContainText('Cancelled');
     await page.getByRole('button', { name: 'All sessions' }).click();
 
