@@ -127,6 +127,13 @@ Manual assignments must pass the same format, active/eligible player, duplicate-
 
 For every session the host must see: format before generation, available/present/late/sitting-out/departed/removed players, waiting/eligible status, completed-match counts, current/in-progress court states, scheduled matches, completed results, next action, and why generation is blocked (insufficient players/courts, paused/cancelled session, locks, etc.). Generation/reroll is deterministic for the same input state/options, and it never changes statistics or ratings merely by generating scheduled matches.
 
-## 8. Current implementation gap (Stage 1)
+## 8. Implementation status
 
-Baseline `904aeb5` currently provides attendance, eligibility/capacity checks, raw priority metrics, and dry-run validation of host-supplied proposals only. It has **no automatic proposal scorer/generator**, no weighted/normalized selection, and its metric layer explicitly exposes both old waiting definitions. Stage 2 must replace the unresolved-state messaging with this approved algorithm, implement exact normalized scoring/waiting resets/rest/soft-max/locks, add unit golden cases for weights and ties, and add E2E coverage. Do not present the dry-run-only screen as automatic matchmaking until then.
+Implemented in `src/domain/matchmaking/generator.ts`:
+
+- Exact owner weights (30/30/25/10/5), each factor normalized 0–100 across the valid candidate set with the documented neutral-100 rule.
+- Full single-match candidate enumeration, highest-score selection, and exact top-score ties presented for host selection with deterministic presentation order only.
+- Soft-maximum and rest gating with explicit host overrides, reserved/in-progress/locked exclusions, waiting intervals derived from attendance (`lastAvailableAt`), and deterministic output.
+- Unit tests cover weights, normalization, ties, balance, waiting, completed-match preference, repeat avoidance, soft-max/rest gating, overrides, reservations and singles.
+
+Remaining gap: the host UI for choosing among exact ties and recording override reasons is partial, and full E2E coverage is still pending.

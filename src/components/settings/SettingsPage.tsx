@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ChangeEvent, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -13,8 +13,9 @@ import {
 } from "lucide-react";
 import type { ExecuteOutcome } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
-import { setCourtActive, setDivisionActive, setDivisionOrder, setVenueActive } from "../../domain/commands/settings";
-import type { ClubDatabase, Court, Division, Venue } from "../../domain/types";
+import { setCourtActive, setDivisionActive, setDivisionOrder, setVenueActive, updateClubDefaults, updateRatingParameters } from "../../domain/commands/settings";
+import { APPROVED_SCORING_PRESETS } from "../../domain/defaults";
+import type { ClubDatabase, Court, Division, MatchFormat, Venue } from "../../domain/types";
 import { createCommandContext } from "../../app/commandContext";
 import BackupControls from "../BackupControls";
 import SettingsDialogs, { type ConfigEditor } from "./SettingsDialogs";
@@ -55,6 +56,95 @@ export default function SettingsPage({
 }) {
   const [editor, setEditor] = useState<ConfigEditor | null>(null);
   const [issues, setIssues] = useState<CommandIssue[]>([]);
+  const [ratingForm, setRatingForm] = useState(() => {
+    const parameters = db.settings.ratingParameters;
+    return {
+      startingRating: String(parameters.startingRating),
+      minimumRating: String(parameters.minimumRating),
+      kFactor: String(parameters.kFactor),
+      marginMultiplier: String(parameters.marginMultiplier),
+      expectedOutcomeDivisor: String(parameters.expectedOutcomeDivisor),
+      maximumRatingChange: String(parameters.maximumRatingChange),
+      maximumRating: parameters.maximumRating === null ? "" : String(parameters.maximumRating),
+    };
+  });
+  const [ratingNotice, setRatingNotice] = useState<string | null>(null);
+  const [defaultsNotice, setDefaultsNotice] = useState<string | null>(null);
+  const [defaultsForm, setDefaultsForm] = useState(() => {
+    const scoring = db.settings.scoringDefaults;
+    const presetIndex = APPROVED_SCORING_PRESETS.findIndex(
+      (preset) =>
+        preset.targetScore === scoring.targetScore &&
+        preset.bestOf === scoring.bestOf &&
+        preset.winByTwo === scoring.winByTwo,
+    );
+    return {
+      preset: String(presetIndex < 0 ? 0 : presetIndex),
+      format: db.settings.openPlayDefaults.format,
+      targetCompleted: String(db.settings.openPlayDefaults.targetCompletedMatches),
+      maxGames:
+        db.settings.openPlayDefaults.maxGamesPerPlayer === null
+          ? ""
+          : String(db.settings.openPlayDefaults.maxGamesPerPlayer),
+    };
+  });
+
+  const ratingField = (key: keyof typeof ratingForm) => ({
+    value: ratingForm[key],
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      setRatingForm((current) => ({ ...current, [key]: event.target.value })),
+  });
+
+  const saveRatingParameters = () => {
+    setRatingNotice(null);
+    const required = Object.entries(ratingForm).filter(([key, value]) => key !== "maximumRating" && value.trim() === "");
+    if (required.length > 0) {
+      setIssues([{ path: "ratingParameters", message: "Every rating parameter except the maximum rating is required." }]);
+      return;
+    }
+    const outcome = runCommand((current) =>
+      updateRatingParameters(
+        current,
+        {
+          ...current.settings.ratingParameters,
+          startingRating: Number(ratingForm.startingRating),
+          minimumRating: Number(ratingForm.minimumRating),
+          kFactor: Number(ratingForm.kFactor),
+          marginMultiplier: Number(ratingForm.marginMultiplier),
+          expectedOutcomeDivisor: Number(ratingForm.expectedOutcomeDivisor),
+          maximumRatingChange: Number(ratingForm.maximumRatingChange),
+          maximumRating: ratingForm.maximumRating.trim() === "" ? null : Number(ratingForm.maximumRating),
+        },
+        createCommandContext(),
+      ),
+    );
+    handleInvalid(outcome);
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      setRatingNotice("Rating parameters saved for future matches. Existing history is unchanged.");
+    }
+  };
+
+  const saveDefaults = () => {
+    setDefaultsNotice(null);
+    const outcome = runCommand((current) =>
+      updateClubDefaults(
+        current,
+        {
+          scoringDefaults: { ...APPROVED_SCORING_PRESETS[Number(defaultsForm.preset)] },
+          openPlayDefaults: {
+            format: defaultsForm.format,
+            targetCompletedMatches: Number(defaultsForm.targetCompleted),
+            maxGamesPerPlayer: defaultsForm.maxGames.trim() ? Number(defaultsForm.maxGames) : null,
+          },
+        },
+        createCommandContext(),
+      ),
+    );
+    handleInvalid(outcome);
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      setDefaultsNotice("Defaults saved. Existing sessions and matches keep their recorded snapshots.");
+    }
+  };
 
   const orderedDivisions = [...db.settings.divisions].sort(
     (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name),
@@ -133,6 +223,128 @@ export default function SettingsPage({
             <div><dt>Details</dt><dd>{db.settings.clubDetails.trim() || "Not set"}</dd></div>
             <div><dt>Last settings update</dt><dd>{new Date(db.settings.updatedAt).toLocaleString()}</dd></div>
           </dl>
+        </section>
+
+        <section className="card card-pad" aria-label="Rating parameters">
+          <div className="spread">
+            <div style={{ minWidth: 0 }}>
+              <div className="eyebrow">Ratings</div>
+              <h2 className="display card-title">Rating parameters</h2>
+            </div>
+            <span className="chip">{db.settings.ratingParameters.parameterVersion}</span>
+          </div>
+          <div className="field-grid">
+            <div className="field">
+              <label htmlFor="param-starting">Starting rating</label>
+              <input id="param-starting" type="number" step="0.01" min="0" {...ratingField("startingRating")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-minimum">Minimum rating</label>
+              <input id="param-minimum" type="number" step="0.01" min="0" {...ratingField("minimumRating")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-k">K factor</label>
+              <input id="param-k" type="number" step="0.001" min="0" {...ratingField("kFactor")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-margin">Margin coefficient</label>
+              <input id="param-margin" type="number" step="0.001" min="0" {...ratingField("marginMultiplier")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-divisor">Expected-outcome divisor</label>
+              <input id="param-divisor" type="number" step="0.001" min="0.001" {...ratingField("expectedOutcomeDivisor")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-max-change">Maximum rating change</label>
+              <input id="param-max-change" type="number" step="0.001" min="0" {...ratingField("maximumRatingChange")} />
+            </div>
+            <div className="field">
+              <label htmlFor="param-maximum">Maximum rating (optional)</label>
+              <input id="param-maximum" type="number" step="0.01" min="0" placeholder="No maximum" {...ratingField("maximumRating")} />
+            </div>
+          </div>
+          {ratingNotice && <div className="rule-note" style={{ marginTop: 0 }}>{ratingNotice}</div>}
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button type="button" className="btn btn-primary sm" onClick={saveRatingParameters}>
+              Save rating parameters
+            </button>
+          </div>
+          <p className="muted module-note">
+            Changes apply prospectively: new matches snapshot the saved values, while existing matches and ledger
+            rows keep the parameters recorded when they were rated. Historical values are never rewritten. A
+            correction replays the affected eligible matches deterministically under those recorded snapshots.
+          </p>
+        </section>
+
+        <section className="card card-pad" aria-label="Session and match defaults">
+          <div className="spread">
+            <div style={{ minWidth: 0 }}>
+              <div className="eyebrow">Defaults</div>
+              <h2 className="display card-title">Open Play &amp; scoring</h2>
+            </div>
+            <span className="chip">Snapshotted per session</span>
+          </div>
+          <div className="field-grid">
+            <div className="field">
+              <label htmlFor="defaults-preset">Scoring preset</label>
+              <select
+                id="defaults-preset"
+                value={defaultsForm.preset}
+                onChange={(event) => setDefaultsForm((current) => ({ ...current, preset: event.target.value }))}
+              >
+                {APPROVED_SCORING_PRESETS.map((preset, index) => (
+                  <option key={`${preset.targetScore}-${preset.bestOf}`} value={index}>
+                    {preset.targetScore} points · best of {preset.bestOf} · win by 2
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="defaults-format">Open Play match format</label>
+              <select
+                id="defaults-format"
+                value={defaultsForm.format}
+                onChange={(event) =>
+                  setDefaultsForm((current) => ({ ...current, format: event.target.value as MatchFormat }))
+                }
+              >
+                <option value="doubles">Doubles (primary)</option>
+                <option value="singles">Singles</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="defaults-target">Target completed matches</label>
+              <input
+                id="defaults-target"
+                type="number"
+                min={1}
+                step={1}
+                value={defaultsForm.targetCompleted}
+                onChange={(event) => setDefaultsForm((current) => ({ ...current, targetCompleted: event.target.value }))}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="defaults-max">Soft max games per player (optional)</label>
+              <input
+                id="defaults-max"
+                type="number"
+                min={1}
+                step={1}
+                value={defaultsForm.maxGames}
+                onChange={(event) => setDefaultsForm((current) => ({ ...current, maxGames: event.target.value }))}
+              />
+            </div>
+          </div>
+          {defaultsNotice && <div className="rule-note" style={{ marginTop: 0 }}>{defaultsNotice}</div>}
+          <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+            <button type="button" className="btn btn-primary sm" onClick={saveDefaults}>
+              Save defaults
+            </button>
+          </div>
+          <p className="muted module-note">
+            Only the owner-approved scoring presets are offered. Sessions and matches copy these values when created;
+            later changes never rewrite recorded history.
+          </p>
         </section>
 
         <section className="card" aria-label="Divisions">

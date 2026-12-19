@@ -35,7 +35,7 @@ test.describe('Phase 1 foundation', () => {
     }
 
     const db = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), CLUB_DB_KEY);
-    expect(db.schemaVersion).toBe(2);
+    expect(db.schemaVersion).toBe(3);
     expect(db.players).toEqual([]);
     expect(db.matches).toEqual([]);
     expect(db.openPlaySessions).toEqual([]);

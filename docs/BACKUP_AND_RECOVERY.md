@@ -5,7 +5,7 @@
 ## 1. Storage model and safety principles
 
 - Dinkr is local-first, offline-capable, and stores canonical club data in the browser's local storage through the `clubDb` storage adapter. No cloud backup, sync, server, or paid service exists or may be implied.
-- Current persisted document: key `dinkr.club.v2`, containing one validated schema-versioned `ClubDatabase` JSON document.
+- Current persisted document: the single validated schema-v3 `ClubDatabase` JSON document under the historical key `dinkr.club.v2` (the key name is retained so existing installs migrate in place).
 - Every confirmed mutation is persisted; active matches keep independent live snapshots; queues/attendance/court state persist. If persistence fails, the UI must not pretend the change saved.
 - Fresh install creates and persists an **empty** club database with default configuration/divisions only—no demo players/matches/events/ratings/activity.
 - Corrupted or unsupported stored data is never silently replaced with an empty database.
@@ -17,7 +17,8 @@
 ### 2.1 Load/save safety (`src/storage/clubDb.ts`)
 
 **Load:**
-- Missing document: creates and persists a fresh empty schema-2 database (or reports a warning if initial persistence fails).
+- Missing document: creates and persists a fresh empty schema-3 database (or reports a warning if initial persistence fails).
+- Stored schema-2 document: migrated in memory through the pure v2→v3 migration, validated, then persisted once with read-back verification; the original stays untouched if that write fails.
 - Stored document: parsed and validated (record shape, IDs, references, cross-record history with `verifyHistoryContinuity`).
 - Invalid/corrupt document: primary value is left untouched; an exact raw rescue copy is preserved at an unused rescue key (`dinkr.unreadable.dinkr.club.v2` or suffix) only after verified pick; if a copy cannot be verified, preservation fails and nothing is overwritten. App shows a recovery screen with issue details/rescue status.
 - Newer schema version: stored raw value is reported `unsupported` and left untouched.
@@ -40,7 +41,7 @@
   "app": "Dinkr",
   "kind": "dinkr-backup",
   "format": 2,
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "exportedAt": "<ISO-8601>",
   "payload": "<complete ClubDatabase>"
 }
@@ -62,6 +63,8 @@ Current apply flow is staged and verified:
 6. Invalid backups never partially overwrite current data. Safety copies are kept.
 
 **Legacy format 1:** current app explicitly rejects format-1 backups with a clear "not imported; nothing changed" error and leaves the file/source untouched. Do not auto-convert or import legacy demo records. If a future explicit migration feature is approved, it must follow §5 below.
+
+**Schema-2 format-2 backups:** an explicitly selected format-2 backup with `schemaVersion: 2` is migrated in memory (never written back to the source file), validated, previewed, and then applied through the same staged restore transaction.
 
 ### 2.4 Transitional legacy live snapshot
 

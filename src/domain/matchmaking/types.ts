@@ -143,12 +143,6 @@ export interface MatchmakingReadiness {
 }
 
 export const MATCHMAKING_POLICY_NOTE =
-  "Automatic matchmaking is not enabled: PRD §18.2 requires owner approval of maximum-games behavior, waiting-time definition, priority weighting, rest rules, tie-breaks, manual overrides and singles/mixed-format policy. No pairing is generated.";
+  "Automatic matchmaking uses the owner weights: 30% fewer completed matches, 30% longer waiting, 25% balanced ratings, 10% avoid repeated partners, 5% avoid repeated opponents. Each factor is normalized 0–100 and exact top-score ties require host selection.";
 
-export const MATCHMAKING_NOT_COMPUTABLE: string[] = [
-  "Consecutive sit-outs: no persisted round history exists yet.",
-  "Waiting-time ranking: the PRD has not chosen between arrival time and last completed match.",
-  "Hard or soft maximum-games enforcement: unresolved in §18.2.",
-  "Team-balance ranking: the official rating formula is unresolved in §18.1.",
-  "Priority order, weights and tie-breaks: unresolved in §18.2.",
-];
+export const MATCHMAKING_NOT_COMPUTABLE: string[] = [];

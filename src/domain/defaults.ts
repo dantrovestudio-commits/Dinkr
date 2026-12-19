@@ -1,9 +1,12 @@
 import {
   CLUB_SCHEMA_VERSION,
+  RATING_FORMULA_VERSION,
+  RATING_PARAMETER_VERSION,
   type ClubDatabase,
   type ClubSettings,
   type Division,
   type RatingParameters,
+  type ScoringConfig,
   type ScoringDefaults,
 } from "./types";
 
@@ -22,8 +25,10 @@ export const DEFAULT_DIVISIONS: ReadonlyArray<{ id: string; name: string }> = [
 
 export const DEFAULT_STARTING_RATING = 2.5;
 export const DEFAULT_MINIMUM_RATING = 2.0;
+export const DEFAULT_TARGET_COMPLETED_MATCHES = 3;
+export const DEFAULT_SOFT_MAX_COMPLETED_MATCHES = 4;
 
-/** PRD §9.2 initial parameter values. No formula is attached to them yet. */
+/** Owner-authorized dinkr-rating-v1 initial values. */
 export const INITIAL_RATING_PARAMETERS: Readonly<RatingParameters> = {
   startingRating: DEFAULT_STARTING_RATING,
   minimumRating: DEFAULT_MINIMUM_RATING,
@@ -32,18 +37,24 @@ export const INITIAL_RATING_PARAMETERS: Readonly<RatingParameters> = {
   expectedOutcomeDivisor: 0.35,
   maximumRatingChange: 0.15,
   maximumRating: null,
-  formulaVersion: null,
+  formulaVersion: RATING_FORMULA_VERSION,
+  parameterVersion: RATING_PARAMETER_VERSION,
 };
 
-/**
- * Traditional side-out is fixed by PRD §5.2. The scoring defaults are left
- * unresolved (null) because PRD §18.3 blocks inventing them.
- */
+/** Approved S-1 scoring presets. No arbitrary target/best-of combination exists. */
+export const APPROVED_SCORING_PRESETS: ReadonlyArray<ScoringConfig> = [
+  { mode: "side-out", targetScore: 11, winByTwo: true, bestOf: 3 }, // Default / Best 2 of 3
+  { mode: "side-out", targetScore: 11, winByTwo: true, bestOf: 1 }, // One game to 11
+  { mode: "side-out", targetScore: 15, winByTwo: true, bestOf: 1 }, // Short tournament game
+  { mode: "side-out", targetScore: 21, winByTwo: true, bestOf: 1 }, // One game to 21
+  { mode: "side-out", targetScore: 11, winByTwo: true, bestOf: 5 }, // Long tournament format
+];
+
+export const DEFAULT_SCORING_CONFIG: Readonly<ScoringConfig> = APPROVED_SCORING_PRESETS[0];
+
+/** Traditional side-out only; default games to 11, win by 2, best of 3. */
 export const INITIAL_SCORING_DEFAULTS: Readonly<ScoringDefaults> = {
-  mode: "side-out",
-  targetScore: null,
-  winByTwo: null,
-  bestOf: null,
+  ...DEFAULT_SCORING_CONFIG,
 };
 
 export function createDefaultDivisions(): Division[] {
@@ -55,6 +66,14 @@ export function createDefaultDivisions(): Division[] {
   }));
 }
 
+export function createDefaultRatingParameters(): RatingParameters {
+  return { ...INITIAL_RATING_PARAMETERS };
+}
+
+export function createDefaultScoringConfig(): ScoringConfig {
+  return { ...DEFAULT_SCORING_CONFIG };
+}
+
 export function createEmptyClubSettings(now: string = new Date().toISOString()): ClubSettings {
   return {
     clubName: "",
@@ -64,13 +83,13 @@ export function createEmptyClubSettings(now: string = new Date().toISOString()):
     courtIds: [],
     defaultStartingRating: DEFAULT_STARTING_RATING,
     minimumRating: DEFAULT_MINIMUM_RATING,
-    ratingParameters: { ...INITIAL_RATING_PARAMETERS },
-    scoringDefaults: { ...INITIAL_SCORING_DEFAULTS },
+    ratingParameters: createDefaultRatingParameters(),
+    scoringDefaults: createDefaultScoringConfig(),
     openPlayDefaults: {
       // PRD §6.2: doubles is the primary/default Open Play format.
       format: "doubles",
-      // No default is specified by the PRD; the host sets it per session.
-      maxGamesPerPlayer: null,
+      targetCompletedMatches: DEFAULT_TARGET_COMPLETED_MATCHES,
+      maxGamesPerPlayer: DEFAULT_SOFT_MAX_COMPLETED_MATCHES,
     },
     updatedAt: now,
   };
@@ -87,12 +106,14 @@ export function createEmptyClubDatabase(now: string = new Date().toISOString()):
     players: [],
     venues: [],
     courts: [],
+    openPlaySeries: [],
     openPlaySessions: [],
     sessionParticipants: [],
     matches: [],
     matchResultVersions: [],
     liveMatchSnapshots: [],
     ratingApplications: [],
+    guests: [],
     events: [],
     eventParticipants: [],
     tournaments: [],

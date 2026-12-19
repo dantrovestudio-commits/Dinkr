@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, UserPlus } from "lucide-react";
 import { createCommandContext } from "../../app/commandContext";
 import type { RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
-import { addEventParticipant } from "../../domain/commands/events";
+import { registerEventParticipant } from "../../domain/commands/events";
 import type { ClubDatabase } from "../../domain/types";
 import Dialog from "../Dialog";
 import { Avatar } from "../ui";
@@ -19,6 +19,8 @@ function Issues({ issues }: { issues: CommandIssue[] }) {
   );
 }
 
+const ACTIVE_REGISTRATIONS = new Set(["confirmed", "waitlisted", "offered"]);
+
 export default function AddEventParticipantDialog({
   db,
   eventId,
@@ -31,27 +33,38 @@ export default function AddEventParticipantDialog({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [guestName, setGuestName] = useState("");
+  const [guestPhone, setGuestPhone] = useState("");
+  const [guestEmail, setGuestEmail] = useState("");
   const [issues, setIssues] = useState<CommandIssue[]>([]);
 
   const event = db.events.find((candidate) => candidate.id === eventId);
-  const existing = new Set(
-    db.eventParticipants.filter((participant) => participant.eventId === eventId).map((p) => p.playerId),
+  const existingPlayers = new Set(
+    db.eventParticipants
+      .filter(
+        (participant) =>
+          participant.eventId === eventId &&
+          participant.playerId !== null &&
+          ACTIVE_REGISTRATIONS.has(participant.registrationStatus),
+      )
+      .map((participant) => participant.playerId),
   );
   const normalized = query.trim().toLowerCase();
   const candidates = db.players
     .filter(
       (player) =>
         player.status === "active" &&
-        !existing.has(player.id) &&
+        !existingPlayers.has(player.id) &&
         (!normalized || player.fullName.toLowerCase().includes(normalized)),
     )
     .slice()
     .sort((a, b) => a.fullName.localeCompare(b.fullName));
 
-  const add = (playerId: string) => {
-    const outcome = runCommand((current) =>
-      addEventParticipant(current, { eventId, playerId }, createCommandContext()),
-    );
+  const report = (outcome: ReturnType<RunCommand>) => {
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      setIssues([]);
+      return;
+    }
     setIssues(
       outcome.status === "invalid"
         ? outcome.issues
@@ -61,8 +74,35 @@ export default function AddEventParticipantDialog({
     );
   };
 
+  const addPlayer = (playerId: string) => {
+    report(runCommand((current) => registerEventParticipant(current, { eventId, playerId }, createCommandContext())));
+  };
+
+  const addGuest = () => {
+    if (!guestName.trim()) {
+      setIssues([{ path: "displayName", message: "Guest display name is required." }]);
+      return;
+    }
+    const outcome = runCommand((current) =>
+      registerEventParticipant(
+        current,
+        {
+          eventId,
+          guest: { displayName: guestName, phone: guestPhone, email: guestEmail },
+        },
+        createCommandContext(),
+      ),
+    );
+    report(outcome);
+    if (outcome.status === "saved") {
+      setGuestName("");
+      setGuestPhone("");
+      setGuestEmail("");
+    }
+  };
+
   return (
-    <Dialog open onClose={onClose} eyebrow="Participants" title="Add player to event">
+    <Dialog open onClose={onClose} eyebrow="Participants" title="Register for event">
       <div className="field">
         <label htmlFor="event-player-search">Search players</label>
         <input id="event-player-search" type="text" value={query} onChange={(event) => setQuery(event.target.value)} autoFocus />
@@ -71,7 +111,7 @@ export default function AddEventParticipantDialog({
         <p className="dialog-text">
           {db.players.filter((player) => player.status === "active").length === 0
             ? "No active players are stored yet."
-            : "Every active player is already on this event."}
+            : "Every active player already has an active registration for this event."}
         </p>
       ) : (
         <div className="list-stack" style={{ marginTop: 8 }}>
@@ -82,14 +122,39 @@ export default function AddEventParticipantDialog({
                 <b>{player.fullName}</b>
                 <span className="muted">Rating {player.rating.toFixed(2)}</span>
               </span>
-              <button type="button" className="btn btn-primary sm" onClick={() => add(player.id)}>
-                <Plus size={14} /> Add
+              <button type="button" className="btn btn-primary sm" onClick={() => addPlayer(player.id)}>
+                <Plus size={14} /> Register
               </button>
             </div>
           ))}
         </div>
       )}
-      {event && <p className="muted module-note">Adding to “{event.name}”. Capacity is informational only (§18.4).</p>}
+
+      <div className="field" style={{ marginTop: 18 }}>
+        <label htmlFor="event-guest-name">Guest display name</label>
+        <input id="event-guest-name" type="text" value={guestName} onChange={(event) => setGuestName(event.target.value)} />
+      </div>
+      <div className="field-grid">
+        <div className="field">
+          <label htmlFor="event-guest-phone">Guest phone (optional)</label>
+          <input id="event-guest-phone" type="tel" value={guestPhone} onChange={(event) => setGuestPhone(event.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="event-guest-email">Guest email (optional)</label>
+          <input id="event-guest-email" type="email" value={guestEmail} onChange={(event) => setGuestEmail(event.target.value)} />
+        </div>
+      </div>
+      <div className="dialog-actions" style={{ justifyContent: "flex-start" }}>
+        <button type="button" className="btn btn-ghost sm" onClick={addGuest}>
+          <UserPlus size={14} /> Register guest
+        </button>
+      </div>
+      <p className="muted module-note">
+        A guest is an event record only: no player account and no rating are created. Registration is confirmed while a
+        place is free, otherwise it joins the waitlist.
+      </p>
+
+      {event && <p className="muted module-note">Registering for “{event.name}”.</p>}
       <Issues issues={issues} />
       <div className="dialog-actions">
         <span className="dialog-spacer" />

@@ -58,12 +58,12 @@ export default function RatingsPage({ db, runCommand }: { db: ClubDatabase; runC
         <div className="eyebrow">Module · Ratings</div>
         <h1 className="display module-title">Ratings</h1>
         <p className="muted module-intro">
-          Official club ratings, classifications and the append-only audit ledger. The production rating formula is not
-          approved yet (PRD §18.1), so no rating is calculated or changed in this build.
+          Official club ratings, classifications and the append-only audit ledger under the owner-authorized
+          dinkr-rating-v1 formula.
         </p>
         <div className="module-chips">
           <span className="chip lime"><Trophy size={13} /> {db.ratingApplications.length} ledger entries</span>
-          <span className="chip">Formula pending §18.1</span>
+          <span className="chip">Formula dinkr-rating-v1</span>
           {ledger.players.length > 0 && (
             <span className="chip"><Activity size={13} /> {ledger.players.length} player{ledger.players.length === 1 ? "" : "s"}</span>
           )}
@@ -71,9 +71,9 @@ export default function RatingsPage({ db, runCommand }: { db: ClubDatabase; runC
       </header>
 
       <div className="rule-note" style={{ marginTop: 18 }}>
-        <b>No rating calculation in this build.</b> PRD §18.1 leaves the expected-outcome equation, margin factor,
-        cap scope, doubles distribution, rounding and clamp rules undecided. Parameters are read-only, and completing a
-        match cannot change a player&apos;s rating.
+        <b>Ratings are applied automatically to eligible completed matches.</b> Parameter editing and historical
+        replay are not exposed in this build; existing ledger rows are append-only and corrections are replayed
+        deterministically.
       </div>
 
       <div className="module-grid">

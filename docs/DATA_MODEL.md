@@ -1,10 +1,10 @@
 # Dinkr Data Model and Schema Guide
 
-**Current persisted schema:** `CLUB_SCHEMA_VERSION = 2` in `src/domain/types.ts`  
-**Storage key:** `dinkr.club.v2` (single versioned `ClubDatabase` JSON document)  
+**Current persisted schema:** `CLUB_SCHEMA_VERSION = 3` in `src/domain/types.ts`  
+**Storage key:** `dinkr.club.v2` (historical key name retained so existing installs migrate in place)  
 **Authoritative rules:** [PRD v2.1 Addendum](./PRD_V2.1_ADDENDUM.md), [`PRD.md`](./PRD.md) §13, [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 
-> Stage 1 changes documentation only. No schema fields, migrations, or runtime types were changed. This document records the current schema and the target schema changes Stage 2 needs, using versioned safe migrations.
+> Stage 2 implements schema v3 with a pure deterministic v2→v3 migration (`src/domain/migration.ts`). Section 2 records the v2 baseline for migration reference; section 3 documents the v3 shape now in code.
 
 ## 1. General data rules
 
@@ -16,7 +16,7 @@
 - All persisted mutations happen through validated commands/transactions with read-back verification and rollback on failure.
 - A fresh database (`createEmptyClubDatabase`) contains default configuration/divisions only and zero club records.
 
-## 2. Current `ClubDatabase` schema v2
+## 2. Schema v2 baseline (migrated from on load)
 
 `src/domain/types.ts` defines the single versioned root:
 
@@ -37,7 +37,7 @@
 | `tournaments` | `Tournament` | `id`, `name`, `date`, `startTime`, `venueId`, `courtIds[]`, `format` (match format), `tournamentFormat` (`round-robin`/`swiss`/`pool-play`/`single-elimination`/`double-elimination`/`consolation`), `entryMode` (`singles`/`fixed-doubles`), nullable `scoringSnapshot` (`mode`, `targetScore`, `winByTwo`, `bestOf`), `seedingConfig` JSON, `qualificationRules` JSON, `status` (`draft`/`in-progress`/`completed`/`cancelled`), `rosterLockedAt`, `notes`, `createdAt`, `updatedAt`. |
 | `tournamentEntries` | `TournamentEntry` | `id`, `tournamentId`, `name`, `playerIds[]`, nullable `seed`, `poolId`, `status` (`active`/`checked-in`/`late`/`no-show`/`withdrawn`/`disqualified`), `checkedInAt`, `replacementAudit[]` (`timestamp`, `operation`, `summary`), `createdAt`, `updatedAt`. |
 | `tournamentPools` | `TournamentPool` | `id`, `tournamentId`, `name`, `entryIds[]`. |
-| `tournamentMatchReferences` | `TournamentMatchReference` | `id`, `tournamentId`, `matchId`, `stage` (`round-robin`/`pool`/`swiss`/`winners`/`losers`/`consolation`/`final`), `round`, `poolId`, `slotA`/`slotB` refs (`seed`, `entrant`, `winner-of`, `loser-of`). |
+| `tournamentMatchReferences` | `TournamentMatchReference` | `id`, `tournamentId`, nullable `matchId` (null only for a pending node or an explicit bye), `stage` (`round-robin`/`pool`/`swiss`/`winners`/`losers`/`consolation`/`championship`/`final`/`grand-final-reset`), `round`, `poolId`, `slotA`/`slotB` refs (`seed`, `entrant`, `winner-of`, `loser-of`, `empty`), optional `position`, `byeEntryId`, `sideEntryIds`. |
 | `tournamentSnapshots` | `TournamentSnapshot` | `id`, `tournamentId`, `timestamp`, `reason`, `operation`, `payload` (`tournament`, `entries[]`, `pools[]`, `matches[]`, `matchReferences[]`), `schemaVersion`. |
 | `activityLog` | `ActivityLog` | `id`, `timestamp`, `action`, `entityType`, `entityId`, `summary`, `beforeRef`, `afterRef`. |
 
@@ -47,9 +47,9 @@
 
 Current recently added invariants include: a match cannot belong to both a session and tournament; tournament matches use tournament-assigned courts/category; scheduled matches sharing a queue position cannot share a player or court; started matches cannot be rescheduled; tournament round-robin regeneration preserves unrelated records/results/live state. These are consistent with owner rules as far as implemented.
 
-## 3. Target data model changes for Stage 2
+## 3. Schema v3 changes (implemented)
 
-Do not edit types in Stage 1. Stage 2 should define a new schema version (e.g., `CLUB_SCHEMA_VERSION = 3` or subsequent) with a tested pure migration from schema 2, using the same envelope/versioned migration safety rules. The target shape should encode all owner rules explicitly rather than hiding important state in free-form notes.
+Schema v3 is implemented in `src/domain/types.ts`; `migrateClubDatabaseV2ToV3` migrates a validated in-memory v2 copy, validates the result with history continuity, and the storage adapter persists it once with read-back verification. The target shape encodes the owner rules explicitly rather than hiding important state in free-form notes.
 
 ### 3.1 Configuration and scoring
 
@@ -101,7 +101,7 @@ Extend `RatingApplication` or an aligned ledger record to satisfy owner §18.1 H
 
 ### 3.6 Tournaments
 
-- `Tournament`: concrete `scoringSnapshot`, structured typed `seedingConfig` (including drawSeed `uint32`, algorithm version `mulberry32-v1`, raw draw/order), typed `qualificationRules`/format configuration (pool sizes/advance counts, bracket/consolation config, Swiss rounds/override, championship match config) rather than opaque unvalidated JSON; entered format/stage config persisted at start.
+- `Tournament`: concrete `scoringSnapshot`, structured typed `seedingConfig` (including drawSeed `uint32`, algorithm version `mulberry32-v1`, raw draw/order), typed `qualificationRules`/format configuration (pool sizes/advance counts, persisted qualified entry IDs, explicit pool tie resolutions with reason/actor/timestamp, bracket/consolation config, Swiss rounds/override, championship match config) rather than opaque unvalidated JSON; entered format/stage config persisted at start.
 - `TournamentEntry`: stable IDs/playerIds fixed doubles; seed, pool, status/check-in/late/no-show/withdrawn/disqualified; operation/replacement history preserving original identity; replacement record should explicitly record original/replacement and prospective scope; seed/bracket slot remains entry property.
 - `TournamentPool`: add ordering/seed/membership integrity and pool-round fixture links as needed.
 - `TournamentMatchReference`: ensure stage coverage for double-elim winners/losers/final/reset (e.g., `grand-final-reset` if distinct), consolation, Swiss byes; source slots winner-of/loser-of/entrant/seed; preserve references after corrections/operations. Byes may need explicit bye records/slot markers so they aren't confused with played matches.

@@ -26,12 +26,22 @@ export function Avatar({
   size = "md",
   color,
   ring,
+  src,
 }: {
   name: string;
   size?: "sm" | "md" | "lg" | "xl";
   color?: string;
   ring?: boolean;
+  /** Optional profile image; initials are shown when absent. */
+  src?: string | null;
 }) {
+  if (src) {
+    return (
+      <span className={`avatar ${size}`} style={{ boxShadow: ring ? "0 0 0 3px var(--lime), 0 0 0 5px rgba(16,22,19,.15)" : undefined }}>
+        <img src={src} alt={name} title={name} />
+      </span>
+    );
+  }
   return (
     <span
       className={`avatar ${size}`}

@@ -66,7 +66,7 @@ test.describe('format-2 backup, restore and safety copies', () => {
     const confirm = page.getByRole('dialog', { name: 'Restore this backup?' });
     await expect(confirm).toBeVisible();
     await expect(confirm).toContainText('1 player');
-    await expect(confirm).toContainText('Format 2 · Schema v2');
+    await expect(confirm).toContainText('Format 2 · Schema v3');
     await expect(confirm).toContainText(/safety copy/i);
     await expect(confirm).toContainText(/Nothing is merged by name/i);
     expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(rawBefore);
@@ -118,7 +118,7 @@ test.describe('format-2 backup, restore and safety copies', () => {
       app: 'Dinkr',
       kind: 'dinkr-backup',
       format: 2,
-      schemaVersion: 2,
+      schemaVersion: 3,
     });
     expect(Number.isNaN(Date.parse(exported.exportedAt))).toBe(false);
     expect(exported.payload.players[0].fullName).toBe('Restored Player');
@@ -148,7 +148,10 @@ test.describe('format-2 backup, restore and safety copies', () => {
     await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key: CLUB_DB_KEY, raw: originalRaw });
     await page.reload();
     await expect(page.locator('main h1')).toHaveText('Settings');
-    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(originalRaw);
+    // Opening the app migrates the stored schema-2 document to the current schema once.
+    const currentRaw = (await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY))!;
+    expect(JSON.parse(currentRaw).schemaVersion).toBe(3);
+    expect(JSON.parse(currentRaw).players[0].fullName).toBe('Original Player');
 
     // Cancel in the confirmation step changes nothing and creates no safety copy.
     await chooseBackup(page, 'incoming.json', JSON.stringify(backupWithPlayer('Incoming Player', 'incoming-1')));
@@ -156,7 +159,7 @@ test.describe('format-2 backup, restore and safety copies', () => {
     await expect(confirm).toContainText('1 player');
     await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(confirm).toHaveCount(0);
-    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(originalRaw);
+    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(currentRaw);
     expect(await page.evaluate((key) => localStorage.getItem(key), RESTORE_SAFETY_KEY)).toBeNull();
 
     // Arm a one-shot quota failure for the replacement write of the club document.
@@ -182,12 +185,12 @@ test.describe('format-2 backup, restore and safety copies', () => {
     await expect(page.locator('.notice-banner.restored')).toHaveCount(0);
 
     // The stored club document is byte-identical to the pre-restore value and the incoming record was not applied.
-    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(originalRaw);
-    const stored = JSON.parse(await page.evaluate((key) => localStorage.getItem(key)!, CLUB_DB_KEY));
+    expect(await page.evaluate((key) => localStorage.getItem(key), CLUB_DB_KEY)).toBe(currentRaw);
+    const stored = JSON.parse(currentRaw);
     expect(stored.players.map((p: { fullName: string }) => p.fullName)).toEqual(['Original Player']);
     const safety = JSON.parse(await page.evaluate((key) => localStorage.getItem(key)!, RESTORE_SAFETY_KEY));
     expect(safety.existed).toBe(true);
-    expect(safety.raw).toBe(originalRaw);
+    expect(safety.raw).toBe(currentRaw);
 
     // Closing the error dialog leaves the host on Settings with the original data intact.
     await errorDialog.getByRole('button', { name: 'Close', exact: true }).click();

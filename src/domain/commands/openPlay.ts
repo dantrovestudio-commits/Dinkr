@@ -2,8 +2,10 @@ import type {
   ClubDatabase,
   ID,
   MatchFormat,
+  OpenPlaySeries,
   OpenPlaySession,
   OpenPlaySessionStatus,
+  RecurrencePattern,
   ScoringConfig,
 } from "../types";
 import {
@@ -13,9 +15,12 @@ import {
   type CommandResult,
 } from "./result";
 import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
-import { validateRules } from "../scoring/sideOut";
+import { validateApprovedRules } from "../scoring/sideOut";
 import { SESSION_PAUSE_ACTION, SESSION_RESUME_ACTION, isSessionPaused } from "../openPlayState";
 import { createMatch, startMatch, voidMatch } from "./matches";
+import { localDateOf, occurrenceDatesInWindow, occurrenceKey } from "../openPlaySeries";
+import { generateMatchmakingDecision } from "../matchmaking/generator";
+
 
 /**
  * Open Play session commands (PRD §6.2, §6.5, §7.9, §15.2).
@@ -33,6 +38,7 @@ export interface OpenPlaySessionInput {
   venueId: ID | null;
   courtIds: ID[];
   format: MatchFormat;
+  targetCompletedMatches: number;
   maxGamesPerPlayer: number | null;
   scoring: ScoringConfig;
   notes: string;
@@ -77,11 +83,14 @@ function validateSessionInput(db: ClubDatabase, input: OpenPlaySessionInput) {
   ) {
     issues.push(commandIssue("maxGamesPerPlayer", "Maximum games must be a whole number of at least 1, or empty."));
   }
+  if (!Number.isInteger(input.targetCompletedMatches) || input.targetCompletedMatches < 1) {
+    issues.push(commandIssue("targetCompletedMatches", "Target completed matches must be a whole number of at least 1."));
+  }
 
   if (input.scoring.mode !== "side-out") {
     issues.push(commandIssue("scoring.mode", "Traditional side-out scoring is the only supported mode."));
   }
-  for (const message of validateRules(input.scoring)) issues.push(commandIssue("scoring", message));
+  for (const message of validateApprovedRules(input.scoring)) issues.push(commandIssue("scoring", message));
 
   if (input.venueId !== null && !db.venues.some((venue) => venue.id === input.venueId)) {
     issues.push(commandIssue("venueId", "Choose an existing venue."));
@@ -135,9 +144,14 @@ export function createOpenPlaySession(
     courtIds: [...input.courtIds],
     notes: input.notes.trim(),
     format: input.format,
+    targetCompletedMatches: input.targetCompletedMatches,
     maxGamesPerPlayer: input.maxGamesPerPlayer,
     scoringSnapshot: { ...input.scoring },
     status: "planned",
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: ctx.now,
     updatedAt: ctx.now,
   };
@@ -188,6 +202,7 @@ export function updateOpenPlaySession(
     input.venueId === existing.venueId &&
     JSON.stringify(input.courtIds) === JSON.stringify(existing.courtIds) &&
     input.format === existing.format &&
+    input.targetCompletedMatches === existing.targetCompletedMatches &&
     input.maxGamesPerPlayer === existing.maxGamesPerPlayer &&
     JSON.stringify(input.scoring) === JSON.stringify(existing.scoringSnapshot);
   if (unchangedFields) return unchanged(db, undefined);
@@ -204,8 +219,10 @@ export function updateOpenPlaySession(
           courtIds: [...input.courtIds],
           notes,
           format: input.format,
+          targetCompletedMatches: input.targetCompletedMatches,
           maxGamesPerPlayer: input.maxGamesPerPlayer,
           scoringSnapshot: { ...input.scoring },
+          seriesOverride: existing.seriesId !== null ? true : existing.seriesOverride,
           updatedAt: ctx.now,
         }
       : session,
@@ -322,6 +339,10 @@ export function createSessionMatch(
     sideA: ID[];
     sideB: ID[];
     scheduledOrder?: number | null;
+    scheduledStartAt?: string | null;
+    assignmentOrigin?: "manual" | "generated" | "regenerated";
+    overrideReason?: string | null;
+    locked?: boolean;
   },
   ctx: CommandContext,
 ): CommandResult<ID> {
@@ -345,7 +366,7 @@ export function createSessionMatch(
   if (session.scoringSnapshot.mode !== "side-out") {
     scoringIssues.push(commandIssue("scoring", "Traditional side-out scoring is the only supported mode."));
   }
-  for (const message of validateRules(session.scoringSnapshot)) {
+  for (const message of validateApprovedRules(session.scoringSnapshot)) {
     scoringIssues.push(commandIssue("scoring", message));
   }
   if (scoringIssues.length > 0) return commandFailed(scoringIssues);
@@ -361,6 +382,10 @@ export function createSessionMatch(
       sessionId: session.id,
       courtId: input.courtId,
       scheduledOrder: input.scheduledOrder ?? nextQueueOrder(db, session.id),
+      scheduledStartAt: input.scheduledStartAt ?? null,
+      assignmentOrigin: input.assignmentOrigin ?? "manual",
+      overrideReason: input.overrideReason ?? null,
+      locked: input.locked ?? false,
     },
     ctx,
   );
@@ -557,3 +582,601 @@ export function completeSession(
     activity: [...activity, ...completed.activity],
   };
 }
+
+// ————— Recurring Open Play series (Addendum §18.12, RC-1–RC-3) —————
+
+export interface OpenPlaySeriesInput {
+  name: string;
+  startTime: string;
+  endTime: string | null;
+  durationMinutes: number;
+  venueId: ID | null;
+  courtIds: ID[];
+  notes: string;
+  format: MatchFormat;
+  targetCompletedMatches: number;
+  maxGamesPerPlayer: number | null;
+  scoring: ScoringConfig;
+  pattern: RecurrencePattern;
+  anchorDate: string;
+  weekdays: number[];
+}
+
+function validateSeriesInput(db: ClubDatabase, input: OpenPlaySeriesInput) {
+  const issues = [];
+  if (!input.name.trim()) issues.push(commandIssue("name", "Series name is required."));
+  if (!LOCAL_TIME.test(input.startTime)) issues.push(commandIssue("startTime", "Enter a valid start time (HH:mm)."));
+  if (input.endTime !== null && !LOCAL_TIME.test(input.endTime)) {
+    issues.push(commandIssue("endTime", "Enter a valid end time (HH:mm) or leave it empty."));
+  }
+  if (input.endTime !== null && input.endTime <= input.startTime) {
+    issues.push(commandIssue("endTime", "End time must be later than the start time."));
+  }
+  if (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 1) {
+    issues.push(commandIssue("durationMinutes", "Duration must be a whole number of minutes."));
+  }
+  if (!isRealDate(input.anchorDate)) issues.push(commandIssue("anchorDate", "Enter a valid anchor date."));
+  if (!Number.isInteger(input.targetCompletedMatches) || input.targetCompletedMatches < 1) {
+    issues.push(commandIssue("targetCompletedMatches", "Target completed matches must be at least 1."));
+  }
+  if (input.maxGamesPerPlayer !== null && (!Number.isInteger(input.maxGamesPerPlayer) || input.maxGamesPerPlayer < 1)) {
+    issues.push(commandIssue("maxGamesPerPlayer", "Maximum games must be a whole number of at least 1, or empty."));
+  }
+  if (input.format !== "singles" && input.format !== "doubles") {
+    issues.push(commandIssue("format", "Choose singles or doubles."));
+  }
+  if (input.scoring.mode !== "side-out") {
+    issues.push(commandIssue("scoring.mode", "Traditional side-out scoring is the only supported mode."));
+  }
+  for (const message of validateApprovedRules(input.scoring)) issues.push(commandIssue("scoring", message));
+  if (input.venueId !== null && !db.venues.some((venue) => venue.id === input.venueId)) {
+    issues.push(commandIssue("venueId", "Choose an existing venue."));
+  }
+  if (new Set(input.courtIds).size !== input.courtIds.length) {
+    issues.push(commandIssue("courtIds", "A court can only be selected once."));
+  }
+  for (const courtId of input.courtIds) {
+    const court = db.courts.find((candidate) => candidate.id === courtId);
+    if (!court) issues.push(commandIssue("courtIds", `Unknown court "${courtId}".`));
+    else if (input.venueId === null) issues.push(commandIssue("courtIds", "Choose a venue before selecting courts."));
+    else if (court.venueId !== input.venueId) issues.push(commandIssue("courtIds", `Court "${court.name}" belongs to another venue.`));
+  }
+  if (new Set(input.weekdays).size !== input.weekdays.length) {
+    issues.push(commandIssue("weekdays", "A weekday can only be selected once."));
+  }
+  if (input.weekdays.some((weekday) => !Number.isInteger(weekday) || weekday < 0 || weekday > 6)) {
+    issues.push(commandIssue("weekdays", "Weekdays must be between 0 (Sunday) and 6 (Saturday)."));
+  }
+  if (input.pattern === "selected-weekdays" && input.weekdays.length === 0) {
+    issues.push(commandIssue("weekdays", "Choose at least one weekday."));
+  }
+  return issues;
+}
+
+export function createOpenPlaySeries(
+  db: ClubDatabase,
+  input: OpenPlaySeriesInput,
+  ctx: CommandContext,
+): CommandResult<ID> {
+  const issues = validateSeriesInput(db, input);
+  if (issues.length > 0) return commandFailed(issues);
+  const series: OpenPlaySeries = {
+    id: ctx.createId(),
+    name: input.name.trim(),
+    startTime: input.startTime,
+    endTime: input.endTime,
+    durationMinutes: input.durationMinutes,
+    venueId: input.venueId,
+    courtIds: [...input.courtIds],
+    notes: input.notes.trim(),
+    format: input.format,
+    targetCompletedMatches: input.targetCompletedMatches,
+    maxGamesPerPlayer: input.maxGamesPerPlayer,
+    scoringSnapshot: { ...input.scoring },
+    pattern: input.pattern,
+    anchorDate: input.anchorDate,
+    weekdays: [...input.weekdays].sort((a, b) => a - b),
+    active: true,
+    templateRevision: 1,
+    createdAt: ctx.now,
+    updatedAt: ctx.now,
+  };
+  return commit({ ...db, openPlaySeries: [...db.openPlaySeries, series] }, series.id, [
+    audit(ctx, "open-play-series.create", "open-play-series", series.id, `Recurring Open Play series "${series.name}" created (${series.pattern}).`),
+  ]);
+}
+
+export function updateOpenPlaySeries(
+  db: ClubDatabase,
+  input: OpenPlaySeriesInput & { seriesId: ID },
+  ctx: CommandContext,
+): CommandResult {
+  const existing = db.openPlaySeries.find((series) => series.id === input.seriesId);
+  if (!existing) return commandFailed([commandIssue("seriesId", "Unknown series.")]);
+  const issues = validateSeriesInput(db, input);
+  if (issues.length > 0) return commandFailed(issues);
+  const openPlaySeries = db.openPlaySeries.map((series) =>
+    series.id === existing.id
+      ? {
+          ...series,
+          name: input.name.trim(),
+          startTime: input.startTime,
+          endTime: input.endTime,
+          durationMinutes: input.durationMinutes,
+          venueId: input.venueId,
+          courtIds: [...input.courtIds],
+          notes: input.notes.trim(),
+          format: input.format,
+          targetCompletedMatches: input.targetCompletedMatches,
+          maxGamesPerPlayer: input.maxGamesPerPlayer,
+          scoringSnapshot: { ...input.scoring },
+          pattern: input.pattern,
+          anchorDate: input.anchorDate,
+          weekdays: [...input.weekdays].sort((a, b) => a - b),
+          templateRevision: series.templateRevision + 1,
+          updatedAt: ctx.now,
+        }
+      : series,
+  );
+  return commit({ ...db, openPlaySeries }, undefined, [
+    audit(ctx, "open-play-series.update", "open-play-series", existing.id, `Recurring series "${input.name.trim()}" updated; template revision ${existing.templateRevision + 1}.`),
+  ]);
+}
+
+export function setOpenPlaySeriesActive(
+  db: ClubDatabase,
+  input: { seriesId: ID; active: boolean },
+  ctx: CommandContext,
+): CommandResult {
+  const existing = db.openPlaySeries.find((series) => series.id === input.seriesId);
+  if (!existing) return commandFailed([commandIssue("seriesId", "Unknown series.")]);
+  if (existing.active === input.active) return unchanged(db, undefined);
+  const openPlaySeries = db.openPlaySeries.map((series) =>
+    series.id === existing.id ? { ...series, active: input.active, updatedAt: ctx.now } : series,
+  );
+  return commit({ ...db, openPlaySeries }, undefined, [
+    audit(
+      ctx,
+      input.active ? "open-play-series.activate" : "open-play-series.deactivate",
+      "open-play-series",
+      existing.id,
+      input.active
+        ? `Recurring series "${existing.name}" reactivated; future occurrences may generate again.`
+        : `Recurring series "${existing.name}" deactivated. Existing occurrences and history are preserved; no future occurrences generate.`,
+    ),
+  ]);
+}
+
+/** Builds missing occurrences for the rolling window; existing keys (any status) are never duplicated. */
+function buildOccurrenceSessions(
+  db: ClubDatabase,
+  series: OpenPlaySeries,
+  now: string,
+  createId: () => ID,
+): OpenPlaySession[] {
+  const fromDate = localDateOf(now);
+  const nowMs = Date.parse(now);
+  const existingKeys = new Set(
+    db.openPlaySessions
+      .map((session) => session.seriesOccurrenceKey)
+      .filter((key): key is string => key !== null),
+  );
+  const created: OpenPlaySession[] = [];
+  for (const date of occurrenceDatesInWindow(series, fromDate)) {
+    const startMs = Date.parse(`${date}T${series.startTime}`);
+    if (!Number.isFinite(startMs) || startMs <= nowMs) continue;
+    const key = occurrenceKey(series.id, date, series.startTime);
+    if (existingKeys.has(key)) continue;
+    existingKeys.add(key);
+    created.push({
+      id: createId(),
+      name: series.name,
+      date,
+      startTime: series.startTime,
+      endTime: series.endTime,
+      venueId: series.venueId,
+      courtIds: [...series.courtIds],
+      notes: series.notes,
+      format: series.format,
+      targetCompletedMatches: series.targetCompletedMatches,
+      maxGamesPerPlayer: series.maxGamesPerPlayer,
+      scoringSnapshot: { ...series.scoringSnapshot },
+      status: "planned",
+      seriesId: series.id,
+      seriesOccurrenceKey: key,
+      seriesRevision: series.templateRevision,
+      seriesOverride: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  return created;
+}
+
+/** Rolling eight-week generation; idempotent per series/local date/start time. */
+export function generateOpenPlaySeriesOccurrences(
+  db: ClubDatabase,
+  input: { seriesId: ID },
+  ctx: CommandContext,
+): CommandResult<number> {
+  const series = db.openPlaySeries.find((candidate) => candidate.id === input.seriesId);
+  if (!series) return commandFailed([commandIssue("seriesId", "Unknown series.")]);
+  if (!series.active) return unchanged(db, 0);
+  const created = buildOccurrenceSessions(db, series, ctx.now, ctx.createId);
+  if (created.length === 0) return unchanged(db, 0);
+  return commit({ ...db, openPlaySessions: [...db.openPlaySessions, ...created] }, created.length, [
+    audit(
+      ctx,
+      "open-play-series.generate",
+      "open-play-series",
+      series.id,
+      `${created.length} occurrence(s) generated for "${series.name}" over the next eight weeks; existing occurrences (including cancelled) were preserved.`,
+    ),
+  ]);
+}
+
+export type SeriesEditScope = "occurrence" | "this-and-future" | "entire-series";
+
+export interface SeriesScopeEditFields {
+  name?: string;
+  startTime?: string;
+  endTime?: string | null;
+  venueId?: ID | null;
+  courtIds?: ID[];
+  notes?: string;
+  format?: MatchFormat;
+  targetCompletedMatches?: number;
+  maxGamesPerPlayer?: number | null;
+  scoring?: ScoringConfig;
+  pattern?: RecurrencePattern;
+  anchorDate?: string;
+  weekdays?: number[];
+}
+
+const TEMPLATE_ONLY_KEYS: ReadonlyArray<keyof SeriesScopeEditFields> = ["pattern", "anchorDate", "weekdays"];
+
+/**
+ * Scoped series edit (RC-2). Planned/active occurrences update in place to
+ * retain IDs and links; completed, cancelled or in-progress occurrences only
+ * accept notes. The template changes for all scopes above the single occurrence.
+ */
+export function editSeriesOccurrence(
+  db: ClubDatabase,
+  input: { sessionId: ID; scope: SeriesEditScope; fields: SeriesScopeEditFields; reason?: string },
+  ctx: CommandContext,
+): CommandResult {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.seriesId === null) {
+    return commandFailed([commandIssue("sessionId", "This session is not part of a recurring series.")]);
+  }
+  const series = db.openPlaySeries.find((candidate) => candidate.id === session.seriesId);
+  if (!series) return commandFailed([commandIssue("sessionId", "The session's series is missing.")]);
+  const fields = input.fields;
+  const hasTemplateKeys = TEMPLATE_ONLY_KEYS.some((key) => fields[key] !== undefined);
+  if (input.scope === "occurrence" && hasTemplateKeys) {
+    return commandFailed([
+      commandIssue("scope", "Recurrence pattern fields can only be changed with a series-wide scope."),
+    ]);
+  }
+  const nonNoteKeys = Object.keys(fields).filter((key) => key !== "notes");
+  const historical = (candidate: OpenPlaySession): boolean =>
+    candidate.status === "completed" ||
+    candidate.status === "cancelled" ||
+    db.matches.some((match) => match.sessionId === candidate.id && match.status === "in-progress");
+
+  if (input.scope === "occurrence" && historical(session) && nonNoteKeys.length > 0) {
+    return commandFailed([
+      commandIssue("scope", "Play has started or the occurrence is closed: only notes may change."),
+    ]);
+  }
+
+  // Build the merged template candidate for validation.
+  const mergedSeries: OpenPlaySeriesInput = {
+    name: fields.name ?? series.name,
+    startTime: fields.startTime ?? series.startTime,
+    endTime: fields.endTime === undefined ? series.endTime : fields.endTime,
+    durationMinutes: series.durationMinutes,
+    venueId: fields.venueId === undefined ? series.venueId : fields.venueId,
+    courtIds: fields.courtIds ?? series.courtIds,
+    notes: fields.notes ?? series.notes,
+    format: fields.format ?? series.format,
+    targetCompletedMatches: fields.targetCompletedMatches ?? series.targetCompletedMatches,
+    maxGamesPerPlayer: fields.maxGamesPerPlayer === undefined ? series.maxGamesPerPlayer : fields.maxGamesPerPlayer,
+    scoring: fields.scoring ?? series.scoringSnapshot,
+    pattern: fields.pattern ?? series.pattern,
+    anchorDate: fields.anchorDate ?? series.anchorDate,
+    weekdays: fields.weekdays ?? series.weekdays,
+  };
+  const issues = validateSeriesInput(db, mergedSeries);
+  if (issues.length > 0) return commandFailed(issues);
+
+  const targets =
+    input.scope === "occurrence"
+      ? [session]
+      : db.openPlaySessions.filter(
+          (candidate) =>
+            candidate.seriesId === series.id &&
+            (input.scope === "entire-series" ||
+              candidate.date > session.date ||
+              (candidate.date === session.date && candidate.startTime >= session.startTime)),
+        );
+
+  const keyOwners = new Map<string, ID>();
+  for (const candidate of db.openPlaySessions) {
+    if (candidate.seriesOccurrenceKey !== null) keyOwners.set(candidate.seriesOccurrenceKey, candidate.id);
+  }
+
+  const updatedById = new Map<ID, OpenPlaySession>();
+  for (const target of targets) {
+    const isHistorical = historical(target);
+    if (isHistorical && nonNoteKeys.length > 0) {
+      if (fields.notes !== undefined) updatedById.set(target.id, { ...target, notes: fields.notes, updatedAt: ctx.now });
+      continue;
+    }
+    const startTime = fields.startTime ?? target.startTime;
+    const nextKey = occurrenceKey(series.id, target.date, startTime);
+    const owner = keyOwners.get(nextKey);
+    if (owner !== undefined && owner !== target.id) {
+      return commandFailed([
+        commandIssue("startTime", `Another occurrence already occupies ${target.date} ${startTime}.`),
+      ]);
+    }
+    if (target.seriesOccurrenceKey !== null) keyOwners.delete(target.seriesOccurrenceKey);
+    keyOwners.set(nextKey, target.id);
+    const changedAnything = nonNoteKeys.some((key) => (fields as Record<string, unknown>)[key] !== undefined);
+    updatedById.set(target.id, {
+      ...target,
+      name: fields.name ?? target.name,
+      startTime,
+      endTime: fields.endTime === undefined ? target.endTime : fields.endTime,
+      venueId: fields.venueId === undefined ? target.venueId : fields.venueId,
+      courtIds: fields.courtIds ?? target.courtIds,
+      notes: fields.notes ?? target.notes,
+      format: fields.format ?? target.format,
+      targetCompletedMatches: fields.targetCompletedMatches ?? target.targetCompletedMatches,
+      maxGamesPerPlayer:
+        fields.maxGamesPerPlayer === undefined ? target.maxGamesPerPlayer : fields.maxGamesPerPlayer,
+      scoringSnapshot: fields.scoring ? { ...fields.scoring } : target.scoringSnapshot,
+      seriesOccurrenceKey: nextKey,
+      seriesOverride: input.scope === "occurrence" ? changedAnything || target.seriesOverride : target.seriesOverride,
+      updatedAt: ctx.now,
+    });
+  }
+
+  const seriesChanged = input.scope !== "occurrence";
+  const updatedSeries: OpenPlaySeries = seriesChanged
+    ? {
+        ...series,
+        name: mergedSeries.name.trim(),
+        startTime: mergedSeries.startTime,
+        endTime: mergedSeries.endTime,
+        venueId: mergedSeries.venueId,
+        courtIds: [...mergedSeries.courtIds],
+        notes: mergedSeries.notes.trim(),
+        format: mergedSeries.format,
+        targetCompletedMatches: mergedSeries.targetCompletedMatches,
+        maxGamesPerPlayer: mergedSeries.maxGamesPerPlayer,
+        scoringSnapshot: { ...mergedSeries.scoring },
+        pattern: mergedSeries.pattern,
+        anchorDate: mergedSeries.anchorDate,
+        weekdays: [...mergedSeries.weekdays].sort((a, b) => a - b),
+        templateRevision: series.templateRevision + 1,
+        updatedAt: ctx.now,
+      }
+    : series;
+
+  const workingDb: ClubDatabase = {
+    ...db,
+    openPlaySeries: db.openPlaySeries.map((candidate) => (candidate.id === series.id ? updatedSeries : candidate)),
+    openPlaySessions: db.openPlaySessions.map((candidate) => updatedById.get(candidate.id) ?? candidate),
+  };
+  const generated = seriesChanged ? buildOccurrenceSessions(workingDb, updatedSeries, ctx.now, ctx.createId) : [];
+  const next: ClubDatabase = {
+    ...workingDb,
+    openPlaySessions: [...workingDb.openPlaySessions, ...generated],
+  };
+  const scopeLabel =
+    input.scope === "occurrence" ? "this occurrence only" : input.scope === "this-and-future" ? "this and future occurrences" : "the entire series";
+  return commit(next, undefined, [
+    audit(
+      ctx,
+      "open-play-series.scope-edit",
+      "open-play-series",
+      series.id,
+      `Series edit (${scopeLabel}) applied to ${updatedById.size} occurrence(s)${
+        generated.length > 0 ? `; ${generated.length} new occurrence(s) generated` : ""
+      }${input.reason?.trim() ? `: ${input.reason.trim()}` : "."}`,
+    ),
+  ]);
+}
+
+/** Cancels one occurrence and keeps it as a generation exception (RC-3). */
+export function cancelSeriesOccurrence(
+  db: ClubDatabase,
+  input: { sessionId: ID; reason: string },
+  ctx: CommandContext,
+): CommandResult {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.seriesId === null || session.seriesOccurrenceKey === null) {
+    return commandFailed([commandIssue("sessionId", "This session is not a recurring-series occurrence.")]);
+  }
+  const reason = input.reason.trim();
+  if (!reason) return commandFailed([commandIssue("reason", "A reason is required to cancel an occurrence.")]);
+  const cancelled = setOpenPlaySessionStatus(db, { sessionId: session.id, status: "cancelled" }, ctx);
+  if (!cancelled.ok) return cancelled;
+  const exception = audit(
+    ctx,
+    "open-play-series.exception",
+    "open-play-series",
+    session.seriesId,
+    `Occurrence ${session.seriesOccurrenceKey} cancelled (${reason}); it remains recorded so generation never recreates it. No matches or rating changes were created.`,
+  );
+  const saved = commit(
+    { ...cancelled.db, activityLog: [...cancelled.db.activityLog, exception] },
+    undefined,
+    [],
+  );
+  if (!saved.ok) return saved;
+  return { ...saved, activity: [...cancelled.activity, exception] };
+}
+
+// ————— Automatic weighted matchmaking (Addendum §18.2, M-1–M-6) —————
+
+export interface MatchmakingCandidateChoice {
+  sideA: ID[];
+  sideB: ID[];
+  score: number;
+}
+
+export type GenerateNextSessionMatchValue =
+  | { status: "created"; matchId: ID }
+  | { status: "tied"; candidates: MatchmakingCandidateChoice[] }
+  | { status: "none"; reasons: string[] };
+
+/**
+ * Creates the highest-scoring valid match. Exact top-score ties change
+ * nothing and are returned for explicit host selection (M-3).
+ */
+export function generateNextSessionMatch(
+  db: ClubDatabase,
+  input: {
+    sessionId: ID;
+    courtId?: ID | null;
+    overrideSoftMax?: boolean;
+    overrideRest?: boolean;
+    /** Host-selected candidate from a previous exact tie. */
+    candidate?: { sideA: ID[]; sideB: ID[] };
+  },
+  ctx: CommandContext,
+): CommandResult<GenerateNextSessionMatchValue> {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("sessionId", "Start the session before generating matches.")]);
+  }
+  if (isSessionPaused(db, session.id)) {
+    return commandFailed([commandIssue("sessionId", "Resume the session before generating matches.")]);
+  }
+  const overrideReason =
+    input.overrideSoftMax || input.overrideRest
+      ? `Host override of ${[input.overrideSoftMax ? "soft maximum" : null, input.overrideRest ? "rest rule" : null].filter(Boolean).join(" and ")}.`
+      : null;
+
+  if (input.candidate) {
+    const created = createSessionMatch(
+      db,
+      {
+        sessionId: session.id,
+        courtId: input.courtId ?? null,
+        format: session.format,
+        sideA: input.candidate.sideA,
+        sideB: input.candidate.sideB,
+        assignmentOrigin: "generated",
+        overrideReason,
+      },
+      ctx,
+    );
+    if (!created.ok) return created;
+    return { ...created, value: { status: "created", matchId: created.value } };
+  }
+
+  const decision = generateMatchmakingDecision(db, session.id, ctx.now, {
+    courtIds: input.courtId ? [input.courtId] : undefined,
+    overrideSoftMax: input.overrideSoftMax,
+    overrideRest: input.overrideRest,
+  });
+  if (!decision) return commandFailed([commandIssue("sessionId", "The session could not be read.")]);
+  if (decision.best.length === 0) {
+    return unchanged(db, {
+      status: "none",
+      reasons: [
+        `Need ${decision.playersPerMatch} eligible player(s) and a free court.`,
+        ...decision.excluded.map((entry) => `${entry.playerName}: ${entry.reason}`),
+      ],
+    });
+  }
+  if (decision.tied) {
+    return unchanged(db, {
+      status: "tied",
+      candidates: decision.best.map((candidate) => ({
+        sideA: candidate.sideA,
+        sideB: candidate.sideB,
+        score: candidate.scores.total,
+      })),
+    });
+  }
+  const top = decision.best[0];
+  const created = createSessionMatch(
+    db,
+    {
+      sessionId: session.id,
+      courtId: input.courtId ?? decision.courtId,
+      format: session.format,
+      sideA: top.sideA,
+      sideB: top.sideB,
+      assignmentOrigin: "generated",
+      overrideReason,
+    },
+    ctx,
+  );
+  if (!created.ok) return created;
+  return { ...created, value: { status: "created", matchId: created.value } };
+}
+
+export interface RegenerateSessionQueueValue {
+  voided: number;
+  created: number;
+  tied: MatchmakingCandidateChoice[];
+}
+
+/**
+ * Recomputes only unstarted, unlocked assignments. Completed results,
+ * in-progress matches/live snapshots and locked matches are preserved.
+ */
+export function regenerateSessionQueue(
+  db: ClubDatabase,
+  input: { sessionId: ID },
+  ctx: CommandContext,
+): CommandResult<RegenerateSessionQueueValue> {
+  const session = db.openPlaySessions.find((candidate) => candidate.id === input.sessionId);
+  if (!session) return commandFailed([commandIssue("sessionId", "Unknown Open Play session.")]);
+  if (session.status !== "active") {
+    return commandFailed([commandIssue("sessionId", "Only an active session's queue can be regenerated.")]);
+  }
+  if (isSessionPaused(db, session.id)) {
+    return commandFailed([commandIssue("sessionId", "Resume the session before regenerating its queue.")]);
+  }
+  const removable = db.matches.filter(
+    (match) => match.sessionId === session.id && match.status === "scheduled" && !match.locked,
+  );
+  let working = db;
+  const activity = [];
+  let voided = 0;
+  for (const match of removable) {
+    const result = voidMatch(working, { matchId: match.id, reason: "Queue regenerated by host." }, ctx);
+    if (!result.ok) return result;
+    working = result.db;
+    activity.push(...result.activity);
+    voided += 1;
+  }
+
+  let created = 0;
+  let tied: MatchmakingCandidateChoice[] = [];
+  for (;;) {
+    const step = generateNextSessionMatch(working, { sessionId: session.id }, ctx);
+    if (!step.ok) return step;
+    if (step.value.status !== "created") {
+      if (step.value.status === "tied") tied = step.value.candidates;
+      break;
+    }
+    working = step.db;
+    activity.push(...step.activity);
+    created += 1;
+  }
+  if (voided === 0 && created === 0) return unchanged(db, { voided: 0, created: 0, tied: [] });
+  return { ok: true, db: working, value: { voided, created, tied }, activity };
+}
+
+

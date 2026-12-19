@@ -11,7 +11,7 @@ import { addMatch, addPlayer, freshDb } from './helpers/playerFixtures';
 
 const NOW = '2026-12-17T10:00:00.000Z';
 const CLOCK = new Date(NOW);
-const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 };
+const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
 let counter: number;
 
 beforeEach(() => {
@@ -60,9 +60,14 @@ function baseDb(): ClubDatabase {
     courtIds: ['c1', 'c2'],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: 2,
     scoringSnapshot: SCORING,
     status: 'active',
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -255,8 +260,7 @@ describe('raw matchmaking metrics (M6.2)', () => {
     expect(metrics.players.find((p) => p.playerId === 'p1')?.maxGamesReached).toBe(true);
     expect(metrics.players.find((p) => p.playerId === 'p5')?.maxGamesReached).toBe(false);
     expect(metrics.players.every((p) => p.consecutiveSitOuts === null)).toBe(true);
-    expect(metrics.notComputable.some((message) => /sit-outs/i.test(message))).toBe(true);
-    expect(metrics.notComputable.some((message) => /waiting-time/i.test(message))).toBe(true);
+    expect(metrics.notComputable).toEqual([]);
   });
 });
 
@@ -384,7 +388,8 @@ describe('matchmaking readiness projection', () => {
     expect(readiness.pool.availablePlayers).toHaveLength(4);
     expect(readiness.metrics.length).toBeGreaterThan(0);
     expect(readiness.blockedReasons).toEqual([]);
-    expect(readiness.notComputable.length).toBeGreaterThan(0);
+    expect(readiness.notComputable).toEqual([]);
     expect(deriveMatchmakingReadiness(baseDb(), 'missing', CLOCK)).toBeNull();
   });
 });
+

@@ -1,15 +1,23 @@
 import { useId, useState } from "react";
-import { ArrowLeft, Pencil, Plus } from "lucide-react";
+import { ArrowLeft, Lock, Pencil, Plus, Unlock, UserCog, UserPlus } from "lucide-react";
 import { createCommandContext } from "../../app/commandContext";
 import type { RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
-import { removeTournamentEntry } from "../../domain/commands/tournaments";
+import { removeTournamentEntry, setTournamentRosterLock } from "../../domain/commands/tournaments";
 import type { TournamentDetailView } from "../../domain/projections/tournamentBoard";
 import type { ClubDatabase } from "../../domain/types";
 import Dialog from "../Dialog";
 import TournamentEntryDialog from "./TournamentEntryDialog";
+import TournamentEntryOperationsDialog from "./TournamentEntryOperationsDialog";
+import TournamentWalkInDialog from "./TournamentWalkInDialog";
 import RoundRobinPanel from "./RoundRobinPanel";
+import PoolPlayPanel from "./PoolPlayPanel";
+import PoolQualificationCard from "./PoolQualificationCard";
+import EliminationPanel from "./EliminationPanel";
+import SwissPanel from "./SwissPanel";
 import TournamentSchedulingCard from "./TournamentSchedulingCard";
+import TournamentBracketView from "./TournamentBracketView";
+import TournamentSnapshotsCard from "./TournamentSnapshotsCard";
 import TournamentStandingsCard from "./TournamentStandingsCard";
 import {
   ENTRY_MODE_LABEL,
@@ -37,6 +45,11 @@ export default function TournamentDetail({
   const [entryTarget, setEntryTarget] = useState<{ entry: TournamentDetailView["entries"][number]["entry"] | null } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
   const [removeIssues, setRemoveIssues] = useState<CommandIssue[]>([]);
+  const [operationsEntryId, setOperationsEntryId] = useState<string | null>(null);
+  const [walkInOpen, setWalkInOpen] = useState(false);
+  const [lockOpen, setLockOpen] = useState(false);
+  const [lockReason, setLockReason] = useState("");
+  const [lockIssues, setLockIssues] = useState<CommandIssue[]>([]);
   const removeMessageId = useId();
 
   const removeNow = () => {
@@ -50,6 +63,28 @@ export default function TournamentDetail({
       return;
     }
     setRemoveIssues(
+      outcome.status === "invalid"
+        ? outcome.issues
+        : outcome.status === "save-failed"
+          ? [{ path: "", message: outcome.error }]
+          : [],
+    );
+  };
+
+  const saveLock = () => {
+    const outcome = runCommand((current) =>
+      setTournamentRosterLock(
+        current,
+        { tournamentId: tournament.id, locked: tournament.rosterLockedAt === null, reason: lockReason },
+        createCommandContext(),
+      ),
+    );
+    if (outcome.status === "saved" || outcome.status === "unchanged") {
+      setLockOpen(false);
+      setLockIssues([]);
+      return;
+    }
+    setLockIssues(
       outcome.status === "invalid"
         ? outcome.issues
         : outcome.status === "save-failed"
@@ -80,11 +115,23 @@ export default function TournamentDetail({
               <span className="chip">{TOURNAMENT_FORMAT_LABEL[tournament.tournamentFormat]}</span>
             </div>
           </div>
-          {draft && (
-            <button type="button" className="btn btn-ghost sm" onClick={onEdit}>
-              <Pencil size={14} /> Edit tournament
-            </button>
-          )}
+          <div className="row-actions">
+            {tournament.status !== "completed" && tournament.status !== "cancelled" && (
+              <button
+                type="button"
+                className="btn btn-ghost sm"
+                onClick={() => { setLockOpen(true); setLockReason(""); setLockIssues([]); }}
+              >
+                {tournament.rosterLockedAt ? <Unlock size={14} /> : <Lock size={14} />}
+                {tournament.rosterLockedAt ? "Unlock roster" : "Lock roster"}
+              </button>
+            )}
+            {draft && (
+              <button type="button" className="btn btn-ghost sm" onClick={onEdit}>
+                <Pencil size={14} /> Edit tournament
+              </button>
+            )}
+          </div>
         </div>
 
         <dl className="kv-list">
@@ -111,9 +158,26 @@ export default function TournamentDetail({
       </section>
 
       <div className="module-grid">
-        <RoundRobinPanel db={db} detail={detail} runCommand={runCommand} />
+        {tournament.tournamentFormat === "round-robin" && (
+          <RoundRobinPanel db={db} detail={detail} runCommand={runCommand} />
+        )}
+        {tournament.tournamentFormat === "pool-play" && (
+          <PoolPlayPanel db={db} detail={detail} runCommand={runCommand} />
+        )}
+        {tournament.tournamentFormat === "pool-play" && (
+          <PoolQualificationCard db={db} detail={detail} runCommand={runCommand} />
+        )}
+        {(tournament.tournamentFormat === "single-elimination" ||
+          tournament.tournamentFormat === "double-elimination") && (
+          <EliminationPanel db={db} detail={detail} runCommand={runCommand} />
+        )}
+        {tournament.tournamentFormat === "swiss" && (
+          <SwissPanel db={db} detail={detail} runCommand={runCommand} />
+        )}
         <TournamentStandingsCard db={db} tournamentId={tournament.id} />
         <TournamentSchedulingCard db={db} tournamentId={tournament.id} runCommand={runCommand} />
+        <TournamentBracketView db={db} tournamentId={tournament.id} />
+        <TournamentSnapshotsCard db={db} tournamentId={tournament.id} runCommand={runCommand} />
 
         <section className="card" aria-label="Tournament entries">
           <div className="card-head spread">
@@ -123,9 +187,14 @@ export default function TournamentDetail({
                 {detail.entryCount} entr{detail.entryCount === 1 ? "y" : "ies"} · {detail.seededCount} seeded · {detail.unseededCount} unseeded
               </h3>
             </div>
-            <button type="button" className="btn btn-primary sm" disabled={!draft} onClick={() => setEntryTarget({ entry: null })}>
-              <Plus size={14} /> Add entry
-            </button>
+            <div className="row-actions">
+              <button type="button" className="btn btn-ghost sm" onClick={() => setWalkInOpen(true)}>
+                <UserPlus size={14} /> Walk-in
+              </button>
+              <button type="button" className="btn btn-primary sm" disabled={!draft} onClick={() => setEntryTarget({ entry: null })}>
+                <Plus size={14} /> Add entry
+              </button>
+            </div>
           </div>
           {detail.entries.length === 0 ? (
             <p className="muted module-note" style={{ padding: "0 22px 18px" }}>
@@ -140,7 +209,11 @@ export default function TournamentDetail({
                     <b>{entry.name}</b>
                     <span className="muted">{playerNames.join(" & ")}</span>
                   </span>
+                  <span className="chip">{entry.status}</span>
                   <div className="row-actions">
+                    <button type="button" className="btn btn-ghost sm" onClick={() => setOperationsEntryId(entry.id)}>
+                      <UserCog size={14} /> Manage
+                    </button>
                     <button type="button" className="btn btn-ghost sm" disabled={!draft} onClick={() => setEntryTarget({ entry })}>
                       Edit
                     </button>
@@ -184,19 +257,16 @@ export default function TournamentDetail({
           </p>
         </section>
 
-        <section className="card card-pad" aria-label="Blocked tournament generation">
-          <div className="eyebrow">Release gates</div>
-          <h3 className="display card-title">Not generated in this build</h3>
+        <section className="card card-pad" aria-label="Tournament implementation status">
+          <div className="eyebrow">Status</div>
+          <h3 className="display card-title">Implemented and remaining</h3>
           <ul className="plain-list">
-            <li><b>Seeding &amp; pools</b> — §18.5: no automatic seeding, pool distribution, sizes, qualifiers or byes.</li>
-            <li><b>Double elimination</b> — §18.6: grand-final reset policy unresolved.</li>
-            <li><b>Consolation</b> — §18.7: structure and eligibility unresolved.</li>
-            <li><b>Swiss</b> — §18.8: rounds, pairings, byes and scoring unresolved.</li>
-            <li><b>Operations</b> — §18.9: forfeits, withdrawals, replacements and bracket consequences unresolved.</li>
-            <li><b>Scheduling</b> — §18.10: rest guarantees unresolved.</li>
+            <li><b>Implemented</b> — deterministic seeding/draw, pool play, Round Robin, single and double elimination with the mandatory Grand Final Reset, the optional consolation path, and Swiss rounds with explicit byes.</li>
+            <li><b>Remaining</b> — competitive consequences for forfeits/withdrawals/walk-ins/disqualification, rest-aware scheduling with audited emergency overrides, snapshot pinning/retention/atomic restore, bracket visualization, and full E2E coverage.</li>
+            <li><b>Corrections</b> — an upstream correction preserves every result version and flags dependent bracket matches for explicit host review; it never silently rebuilds the bracket.</li>
           </ul>
           <p className="muted module-note">
-            No fixtures, brackets, standings or schedule are generated. Manual seeds are host-assigned only.
+            Owner rules for §18.1–§18.13 are recorded in the addendum. A feature is never shown as complete just because a shell exists.
             {detail.poolCount > 0 || detail.matches.length > 0
               ? ` Stored data: ${detail.poolCount} pool(s), ${detail.matches.length} linked match(es).`
               : ""}
@@ -212,6 +282,60 @@ export default function TournamentDetail({
           runCommand={runCommand}
           onClose={() => setEntryTarget(null)}
         />
+      )}
+
+      {operationsEntryId &&
+        (() => {
+          const entry = detail.entries.find((row) => row.entry.id === operationsEntryId)?.entry ?? null;
+          return entry ? (
+            <TournamentEntryOperationsDialog
+              db={db}
+              tournament={tournament}
+              entry={entry}
+              runCommand={runCommand}
+              onClose={() => setOperationsEntryId(null)}
+            />
+          ) : null;
+        })()}
+
+      {walkInOpen && (
+        <TournamentWalkInDialog
+          db={db}
+          tournament={tournament}
+          runCommand={runCommand}
+          onClose={() => setWalkInOpen(false)}
+        />
+      )}
+
+      {lockOpen && (
+        <Dialog
+          open
+          onClose={() => setLockOpen(false)}
+          eyebrow="Roster"
+          title={tournament.rosterLockedAt ? "Unlock the roster?" : "Lock the roster?"}
+        >
+          <p className="dialog-text">
+            {tournament.rosterLockedAt
+              ? "Unlocking allows entry additions, edits, removals and walk-ins again. Operations that are already allowed on a locked roster (status changes, replacements, disqualifications) are not affected."
+              : "Locking blocks entry additions, edits, removals and walk-ins. Status changes, replacements and disqualifications stay available through their audited workflows, as the PRD requires for operations on a locked roster."}
+          </p>
+          <div className="field">
+            <label htmlFor="roster-lock-reason">Reason (optional)</label>
+            <input id="roster-lock-reason" value={lockReason} onChange={(event) => setLockReason(event.target.value)} />
+          </div>
+          {lockIssues.length > 0 && (
+            <div className="dialog-error" role="alert">
+              {lockIssues.map((issue, index) => <p key={`${issue.path}-${index}`}>{issue.message}</p>)}
+            </div>
+          )}
+          <div className="dialog-actions">
+            <span className="dialog-spacer" />
+            <button type="button" className="btn btn-ghost" onClick={() => setLockOpen(false)}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={saveLock}>
+              {tournament.rosterLockedAt ? "Unlock roster" : "Lock roster"}
+            </button>
+          </div>
+        </Dialog>
       )}
 
       {removeTarget && (

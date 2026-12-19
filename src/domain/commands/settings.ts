@@ -5,7 +5,9 @@ import {
   type CommandResult,
 } from "./result";
 import { auditEntry as audit, commitDatabase as commit, unchangedDatabase as unchanged } from "./helpers";
-import type { ClubDatabase, Court, Division, ID, Venue } from "../types";
+import type { ClubDatabase, Court, Division, ID, MatchFormat, RatingParameters, ScoringConfig, Venue } from "../types";
+import { validateRatingParameters } from "../rating/engine";
+import { validateApprovedRules } from "../scoring/sideOut";
 
 /**
  * Club configuration commands (PRD §4.3, §12, §13.2).
@@ -42,6 +44,131 @@ export function updateClubDetails(
   const next = withSettings(db, { clubName, clubDetails }, ctx.now);
   return commit(next, undefined, [
     audit(ctx, "club-details.update", "settings", null, "Club name/details updated."),
+  ]);
+}
+
+// ————— Rating parameters (PRD §9.2, §9.9, §12) —————
+
+/**
+ * Updates the club-wide rating parameters. The change is prospective: every
+ * existing match keeps the parameter snapshot recorded when it was created,
+ * and no ledger row is rewritten. Historical replay stays a separate explicit
+ * operation (a correction replays deterministically under those snapshots).
+ */
+export function updateRatingParameters(
+  db: ClubDatabase,
+  input: RatingParameters,
+  ctx: CommandContext,
+): CommandResult {
+  const messages = validateRatingParameters(input);
+  if (messages.length > 0) {
+    return commandFailed(messages.map((message) => commandIssue("ratingParameters", message)));
+  }
+  const lowestRating = db.players.reduce(
+    (lowest, player) => Math.min(lowest, player.rating),
+    db.settings.ratingParameters.startingRating,
+  );
+  if (input.minimumRating > lowestRating) {
+    return commandFailed([
+      commandIssue(
+        "minimumRating",
+        `Minimum rating cannot exceed the lowest current player rating (${lowestRating.toFixed(2)}).`,
+      ),
+    ]);
+  }
+  const current = db.settings.ratingParameters;
+  const same =
+    current.startingRating === input.startingRating &&
+    current.minimumRating === input.minimumRating &&
+    current.kFactor === input.kFactor &&
+    current.marginMultiplier === input.marginMultiplier &&
+    current.expectedOutcomeDivisor === input.expectedOutcomeDivisor &&
+    current.maximumRatingChange === input.maximumRatingChange &&
+    current.maximumRating === input.maximumRating;
+  if (same) return unchanged(db, undefined);
+  const next = withSettings(
+    db,
+    {
+      ratingParameters: {
+        ...input,
+        formulaVersion: current.formulaVersion,
+        parameterVersion: current.parameterVersion,
+      },
+      // Validation keeps these flat settings mirrors of the formula parameters.
+      minimumRating: input.minimumRating,
+      defaultStartingRating: input.startingRating,
+    },
+    ctx.now,
+  );
+  return commit(next, undefined, [
+    audit(
+      ctx,
+      "rating-parameters.update",
+      "settings",
+      null,
+      "Rating parameters updated. The change applies prospectively only; existing matches keep their recorded parameter snapshots and ledger rows are never rewritten.",
+    ),
+  ]);
+}
+
+// ————— Session and match defaults (PRD §12) —————
+
+export function updateClubDefaults(
+  db: ClubDatabase,
+  input: {
+    scoringDefaults: ScoringConfig;
+    openPlayDefaults: { format: MatchFormat; targetCompletedMatches: number; maxGamesPerPlayer: number | null };
+  },
+  ctx: CommandContext,
+): CommandResult {
+  const issues = [];
+  if (input.scoringDefaults.mode !== "side-out") {
+    issues.push(commandIssue("scoringDefaults", "Traditional side-out scoring is the only supported mode."));
+  }
+  for (const message of validateApprovedRules(input.scoringDefaults)) {
+    issues.push(commandIssue("scoringDefaults", message));
+  }
+  if (input.openPlayDefaults.format !== "singles" && input.openPlayDefaults.format !== "doubles") {
+    issues.push(commandIssue("openPlayDefaults.format", "Choose singles or doubles."));
+  }
+  if (!Number.isInteger(input.openPlayDefaults.targetCompletedMatches) || input.openPlayDefaults.targetCompletedMatches < 1) {
+    issues.push(commandIssue("openPlayDefaults.targetCompletedMatches", "Target completed matches must be at least 1."));
+  }
+  if (
+    input.openPlayDefaults.maxGamesPerPlayer !== null &&
+    (!Number.isInteger(input.openPlayDefaults.maxGamesPerPlayer) || input.openPlayDefaults.maxGamesPerPlayer < 1)
+  ) {
+    issues.push(commandIssue("openPlayDefaults.maxGamesPerPlayer", "Maximum games must be a whole number of at least 1, or empty."));
+  }
+  if (issues.length > 0) return commandFailed(issues);
+
+  const current = db.settings;
+  const sameScoring =
+    current.scoringDefaults.targetScore === input.scoringDefaults.targetScore &&
+    current.scoringDefaults.winByTwo === input.scoringDefaults.winByTwo &&
+    current.scoringDefaults.bestOf === input.scoringDefaults.bestOf;
+  const sameOpenPlay =
+    current.openPlayDefaults.format === input.openPlayDefaults.format &&
+    current.openPlayDefaults.targetCompletedMatches === input.openPlayDefaults.targetCompletedMatches &&
+    current.openPlayDefaults.maxGamesPerPlayer === input.openPlayDefaults.maxGamesPerPlayer;
+  if (sameScoring && sameOpenPlay) return unchanged(db, undefined);
+
+  const next = withSettings(
+    db,
+    {
+      scoringDefaults: { ...input.scoringDefaults },
+      openPlayDefaults: { ...input.openPlayDefaults },
+    },
+    ctx.now,
+  );
+  return commit(next, undefined, [
+    audit(
+      ctx,
+      "club-defaults.update",
+      "settings",
+      null,
+      "Open Play and scoring defaults updated. Existing sessions and matches keep their recorded snapshots.",
+    ),
   ]);
 }
 

@@ -62,6 +62,7 @@ function input(overrides: Partial<OpenPlaySessionInput> = {}): OpenPlaySessionIn
     venueId: 'v1',
     courtIds: ['c1', 'c2'],
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: 6,
     scoring: SCORING,
     notes: 'Club night',

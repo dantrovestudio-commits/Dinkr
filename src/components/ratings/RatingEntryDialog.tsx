@@ -42,7 +42,7 @@ export default function RatingEntryDialog({
       : entry.isCurrentBaseline !== true
         ? "Only the current baseline can be reversed."
         : playerSummary?.hasMatchApplications
-          ? "Reversal is blocked while match-based rating history exists; rating replay (§9.8) is not implemented."
+          ? "Reversal is blocked while match-based rating history exists; correct the affected match results instead."
           : (playerSummary?.activeBaselineCount ?? 0) < 2
             ? "The only remaining baseline cannot be reversed."
             : null;

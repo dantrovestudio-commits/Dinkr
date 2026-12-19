@@ -20,6 +20,21 @@ function Issues({ issues }: { issues: CommandIssue[] }) {
   );
 }
 
+/** ISO instant → `datetime-local` value in the device timezone. */
+function toDateTimeLocal(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromDateTimeLocal(value: string): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 /** Creates or edits an event's own fields. Participants are out of scope here. */
 export default function EventFormDialog({
   db,
@@ -41,6 +56,8 @@ export default function EventFormDialog({
   const [endTime, setEndTime] = useState(event?.endTime ?? "");
   const [venueId, setVenueId] = useState(event?.venueId ?? "");
   const [capacity, setCapacity] = useState(event?.capacity?.toString() ?? "");
+  const [registrationOpensAt, setRegistrationOpensAt] = useState(toDateTimeLocal(event?.registrationOpensAt ?? null));
+  const [registrationClosesAt, setRegistrationClosesAt] = useState(toDateTimeLocal(event?.registrationClosesAt ?? null));
   const [linkedTournamentId, setLinkedTournamentId] = useState(event?.linkedTournamentId ?? "");
   const [description, setDescription] = useState(event?.description ?? "");
   const [notes, setNotes] = useState(event?.notes ?? "");
@@ -70,6 +87,8 @@ export default function EventFormDialog({
       venueId: venueId || null,
       description,
       capacity: capacity.trim() ? Number(capacity) : null,
+      registrationOpensAt: fromDateTimeLocal(registrationOpensAt),
+      registrationClosesAt: fromDateTimeLocal(registrationClosesAt),
       notes,
       linkedTournamentId: linkedTournamentId || null,
     };
@@ -170,6 +189,30 @@ export default function EventFormDialog({
             {fieldError("capacity", "event-capacity")}
           </div>
         </div>
+        <div className="field-grid">
+          <div className="field">
+            <label htmlFor="event-registration-opens">Registration opens (optional)</label>
+            <input
+              id="event-registration-opens"
+              type="datetime-local"
+              value={registrationOpensAt}
+              onChange={(e) => setRegistrationOpensAt(e.target.value)}
+              {...errorProps("registrationOpensAt", "event-registration-opens")}
+            />
+            {fieldError("registrationOpensAt", "event-registration-opens")}
+          </div>
+          <div className="field">
+            <label htmlFor="event-registration-closes">Registration closes (optional)</label>
+            <input
+              id="event-registration-closes"
+              type="datetime-local"
+              value={registrationClosesAt}
+              onChange={(e) => setRegistrationClosesAt(e.target.value)}
+              {...errorProps("registrationClosesAt", "event-registration-closes")}
+            />
+            {fieldError("registrationClosesAt", "event-registration-closes")}
+          </div>
+        </div>
         <div className="field">
           <label htmlFor="event-tournament">Linked tournament (optional)</label>
           <select
@@ -195,8 +238,8 @@ export default function EventFormDialog({
         </div>
 
         <p className="muted module-note">
-          Capacity is stored for information only. Waitlist and over-capacity rules remain blocked until PRD §18.4 is
-          approved.
+          Only confirmed registrations consume capacity. When capacity is full, new registrations join the waitlist and
+          receive two-hour promotion offers as places free up.
         </p>
         <Issues issues={issues} />
         <div className="dialog-actions">

@@ -1,11 +1,13 @@
-﻿import type {
+import type {
   ClubDatabase,
   ID,
   LiveMatchSnapshot,
   Match,
+  MatchAssignmentOrigin,
   MatchCategory,
   MatchFormat,
   MatchGame,
+  MatchResultKind,
   MatchResultVersion,
   RatingEligibility,
   ScoringConfig,
@@ -26,38 +28,112 @@ import {
   readEngineSession,
   reduceSideOut,
   snapshotFields,
-  validateRules,
+  validateApprovedRules,
   validateSessionAgainstRules,
   type ScoringAction,
   type SideOutEvent,
 } from "../scoring/sideOut";
+import { ratingEligibilityForMatch } from "../rating/engine";
+import { replayRatingLedger } from "../rating/replay";
+import { advanceTournamentBracket, dependentTournamentMatchIds } from "../tournaments/progression";
 
 /**
- * Match lifecycle commands (PRD Â§5.3â€“5.5, Â§13.3, Â§15.2).
+ * Match lifecycle commands (PRD §5.3–5.5, §13.3, §15.2).
  *
- * Rating effects are intentionally absent: completion records the result only.
  * Every command returns a fully validated database and its audit entries are
- * written in the same document transaction.
+ * written in the same document transaction. Completed eligible results update
+ * the rating ledger through deterministic replay, never by editing old rows.
  */
 
-export function defaultRatingEligibility(category: MatchCategory): RatingEligibility {
+function categoryIneligibilityReason(category: MatchCategory): string {
   switch (category) {
-    case "open-play":
-      return { eligible: true, reason: "Official club Open Play match." };
     case "tournament":
-      return { eligible: false, reason: "Internal tournament eligibility requires explicit approval." };
+      return "Internal tournament eligibility requires explicit approval as a mini-tournament.";
     case "external-tournament":
-      return { eligible: false, reason: "External tournament results never change the official club rating." };
+      return "External tournament results never change the official club rating.";
     case "friendly":
-      return { eligible: false, reason: "Friendly matches are not rating-eligible." };
+      return "Friendly matches are not rating-eligible.";
     case "practice":
-      return { eligible: false, reason: "Practice matches are not rating-eligible." };
+      return "Practice matches are not rating-eligible.";
+    case "exhibition":
+      return "Exhibition matches are not rating-eligible.";
     case "event":
-      return { eligible: false, reason: "Event match eligibility depends on its approved match type." };
+      return "Event matches are not rating-eligible without an approved match category.";
     case "standalone":
     default:
-      return { eligible: false, reason: "Standalone matches are not an approved rating-eligible category." };
+      return "Standalone matches are not an approved rating-eligible category.";
   }
+}
+
+/** Eligibility for a match with no final result yet. */
+export function defaultRatingEligibility(category: MatchCategory): RatingEligibility {
+  const eligibleCategory = category === "open-play" || category === "internal-mini-tournament";
+  return {
+    eligible: false,
+    reason: eligibleCategory
+      ? "The match is not completed; ratings apply only after a valid completed result."
+      : categoryIneligibilityReason(category),
+  };
+}
+
+function eligibilityFor(
+  category: MatchCategory,
+  status: Match["status"],
+  resultKind: MatchResultKind,
+): RatingEligibility {
+  if (status === "completed") return ratingEligibilityForMatch({ category, status, resultKind });
+  if (status === "void") return { eligible: false, reason: "Voided matches are not rating-eligible." };
+  if (status === "in-progress") return { eligible: false, reason: "In-progress matches are not rating-eligible." };
+  return defaultRatingEligibility(category);
+}
+
+function sidePlayerIds(match: Pick<Match, "sides">): ID[] {
+  return [...match.sides.A.players, ...match.sides.B.players].map((player) => player.playerId);
+}
+
+/** Assignment clears the waiting interval: no waiting accrues while reserved. */
+function reserveWaiting(
+  db: ClubDatabase,
+  sessionId: ID | null,
+  playerIds: ID[],
+  now: string,
+): ClubDatabase["sessionParticipants"] {
+  if (sessionId === null || playerIds.length === 0) return db.sessionParticipants;
+  const ids = new Set(playerIds);
+  return db.sessionParticipants.map((participant) =>
+    participant.sessionId === sessionId && ids.has(participant.playerId) && participant.lastAvailableAt !== null
+      ? { ...participant, lastAvailableAt: null, updatedAt: now }
+      : participant,
+  );
+}
+
+/**
+ * Releases the waiting interval at a match completion/removal. A player still
+ * reserved by another scheduled or in-progress match keeps accruing nothing.
+ */
+function restartWaiting(
+  db: ClubDatabase,
+  sessionId: ID | null,
+  playerIds: ID[],
+  now: string,
+  exceptMatchId: ID,
+): ClubDatabase["sessionParticipants"] {
+  if (sessionId === null || playerIds.length === 0) return db.sessionParticipants;
+  const reserved = new Set<ID>();
+  for (const match of db.matches) {
+    if (match.id === exceptMatchId || match.sessionId !== sessionId) continue;
+    if (match.status !== "scheduled" && match.status !== "in-progress") continue;
+    for (const id of sidePlayerIds(match)) reserved.add(id);
+  }
+  const ids = new Set(playerIds);
+  return db.sessionParticipants.map((participant) =>
+    participant.sessionId === sessionId &&
+    ids.has(participant.playerId) &&
+    !reserved.has(participant.playerId) &&
+    (participant.status === "present" || participant.status === "late")
+      ? { ...participant, lastAvailableAt: now, updatedAt: now }
+      : participant,
+  );
 }
 
 function validateScoringConfig(scoring: ScoringConfig) {
@@ -65,7 +141,7 @@ function validateScoringConfig(scoring: ScoringConfig) {
   if (scoring.mode !== "side-out") {
     issues.push(commandIssue("scoring.mode", "Traditional side-out scoring is the only supported mode."));
   }
-  for (const message of validateRules(scoring)) {
+  for (const message of validateApprovedRules(scoring)) {
     issues.push(commandIssue("scoring", message));
   }
   return issues;
@@ -125,6 +201,10 @@ export interface CreateMatchInput {
   tournamentId?: ID | null;
   courtId?: ID | null;
   scheduledOrder?: number | null;
+  scheduledStartAt?: string | null;
+  locked?: boolean;
+  assignmentOrigin?: MatchAssignmentOrigin;
+  overrideReason?: string | null;
 }
 
 export interface MatchAssignmentInput {
@@ -135,6 +215,7 @@ export interface MatchAssignmentInput {
   tournamentId?: ID | null;
   courtId?: ID | null;
   scheduledOrder?: number | null;
+  scheduledStartAt?: string | null;
   /** Players already in the match: they may stay even if no longer available. */
   existingPlayerIds?: ID[];
 }
@@ -157,6 +238,11 @@ export function validateMatchAssignment(db: ClubDatabase, input: MatchAssignment
 
   if (scheduledOrder !== null && (!Number.isInteger(scheduledOrder) || scheduledOrder < 0)) {
     issues.push(commandIssue("scheduledOrder", "Queue position must be a whole number of at least 0."));
+  }
+  if (input.scheduledStartAt !== undefined && input.scheduledStartAt !== null) {
+    if (Number.isNaN(Date.parse(input.scheduledStartAt))) {
+      issues.push(commandIssue("scheduledStartAt", "Scheduled start must be a valid ISO-8601 timestamp."));
+    }
   }
   if (courtId !== null && !db.courts.some((court) => court.id === courtId)) {
     issues.push(commandIssue("courtId", "Choose an existing court."));
@@ -210,9 +296,10 @@ export function createMatch(
   const tournamentId = input.tournamentId ?? null;
   const courtId = input.courtId ?? null;
   const scheduledOrder = input.scheduledOrder ?? null;
+  const scheduledStartAt = input.scheduledStartAt ?? null;
   const category = input.category ?? "standalone";
   const issues = [
-    ...validateMatchAssignment(db, { ...input, sessionId, tournamentId, courtId, scheduledOrder }),
+    ...validateMatchAssignment(db, { ...input, sessionId, tournamentId, courtId, scheduledOrder, scheduledStartAt }),
     ...validateScoringConfig(input.scoring),
   ];
   if (sessionId !== null && category !== "open-play") {
@@ -221,8 +308,16 @@ export function createMatch(
   if (tournamentId !== null && category !== "tournament") {
     issues.push(commandIssue("category", "A tournament-linked match must use the tournament category."));
   }
+  if (sessionId !== null) {
+    const session = db.openPlaySessions.find((candidate) => candidate.id === sessionId);
+    if (session && isSessionPaused(db, session.id)) {
+      issues.push(commandIssue("sessionId", "This Open Play session is paused. Resume it before assigning a new match."));
+    }
+  }
+  const overrideReason = input.overrideReason?.trim() || null;
   if (issues.length > 0) return commandFailed(issues);
 
+  const playerIds = [...input.sideA, ...input.sideB];
   const match: Match = {
     id: ctx.createId(),
     category,
@@ -235,13 +330,23 @@ export function createMatch(
       B: sideOf(db, input.sideB, "Side B"),
     },
     scoring: { ...input.scoring },
+    ratingParameters: { ...db.settings.ratingParameters },
     games: [],
     winner: null,
     courtId,
     scheduledOrder,
+    scheduledStartAt,
     status: "scheduled",
+    resultKind: "played",
+    administrativeReason: null,
+    administrativeActor: null,
     ratingEligibility: defaultRatingEligibility(category),
     resultVersion: 0,
+    locked: input.locked ?? false,
+    assignmentOrigin: input.assignmentOrigin ?? "manual",
+    overrideReason,
+    reviewRequired: false,
+    reviewReason: null,
     createdAt: ctx.now,
     startedAt: null,
     completedAt: null,
@@ -251,22 +356,33 @@ export function createMatch(
     voidedAt: null,
     hostLabel: null,
   };
-  const next: ClubDatabase = { ...db, matches: [...db.matches, match] };
+  const next: ClubDatabase = {
+    ...db,
+    matches: [...db.matches, match],
+    sessionParticipants: reserveWaiting(db, sessionId, playerIds, ctx.now),
+  };
   return commit(next, match.id, [
     audit(
       ctx,
       "match.create",
       "match",
       match.id,
-      `Match created: ${match.sides.A.label} vs ${match.sides.B.label} (${match.format}).`,
+      `Match created: ${match.sides.A.label} vs ${match.sides.B.label} (${match.format})${overrideReason ? ` [override: ${overrideReason}]` : ""}.`,
     ),
   ]);
 }
 
-/** Edits only an unstarted match; scoring, format and match context are immutable. */
+/** Edits only an unstarted, unlocked match; scoring, format and context are immutable. */
 export function updateScheduledMatch(
   db: ClubDatabase,
-  input: { matchId: ID; sideA?: ID[]; sideB?: ID[]; courtId: ID | null; scheduledOrder: number | null },
+  input: {
+    matchId: ID;
+    sideA?: ID[];
+    sideB?: ID[];
+    courtId: ID | null;
+    scheduledOrder: number | null;
+    scheduledStartAt?: string | null;
+  },
   ctx: CommandContext,
 ): CommandResult {
   const existing = db.matches.find((candidate) => candidate.id === input.matchId);
@@ -274,8 +390,12 @@ export function updateScheduledMatch(
   if (existing.status !== "scheduled") {
     return commandFailed([commandIssue("matchId", "Only a scheduled match can be edited.")]);
   }
+  if (existing.locked) {
+    return commandFailed([commandIssue("matchId", "This match is locked. Unlock it explicitly before editing.")]);
+  }
   const sideA = input.sideA ?? existing.sides.A.players.map((player) => player.playerId);
   const sideB = input.sideB ?? existing.sides.B.players.map((player) => player.playerId);
+  const scheduledStartAt = input.scheduledStartAt === undefined ? existing.scheduledStartAt : input.scheduledStartAt;
   const issues = validateMatchAssignment(db, {
     format: existing.format,
     sideA,
@@ -284,6 +404,7 @@ export function updateScheduledMatch(
     tournamentId: existing.tournamentId,
     courtId: input.courtId,
     scheduledOrder: input.scheduledOrder,
+    scheduledStartAt,
     existingPlayerIds: [...existing.sides.A.players, ...existing.sides.B.players].map((p) => p.playerId),
   });
   if (issues.length > 0) return commandFailed(issues);
@@ -296,7 +417,8 @@ export function updateScheduledMatch(
   if (
     JSON.stringify(existing.sides) === JSON.stringify(sides) &&
     existing.courtId === input.courtId &&
-    existing.scheduledOrder === input.scheduledOrder
+    existing.scheduledOrder === input.scheduledOrder &&
+    existing.scheduledStartAt === scheduledStartAt
   ) {
     return unchanged(db, undefined);
   }
@@ -307,11 +429,20 @@ export function updateScheduledMatch(
           sides,
           courtId: input.courtId,
           scheduledOrder: input.scheduledOrder,
+          scheduledStartAt,
           updatedAt: ctx.now,
         }
       : candidate,
   );
-  return commit({ ...db, matches }, undefined, [
+  // Move the waiting reservation with the edited assignment.
+  const beforeIds = new Set(sidePlayerIds(existing));
+  const afterIds = new Set([...sideA, ...sideB]);
+  const removed = [...beforeIds].filter((id) => !afterIds.has(id));
+  const added = [...afterIds].filter((id) => !beforeIds.has(id));
+  const withMatches: ClubDatabase = { ...db, matches };
+  const released = restartWaiting(withMatches, existing.sessionId, removed, ctx.now, existing.id);
+  const reserved = reserveWaiting({ ...withMatches, sessionParticipants: released }, existing.sessionId, added, ctx.now);
+  return commit({ ...withMatches, sessionParticipants: reserved }, undefined, [
     audit(
       ctx,
       "match.update",
@@ -468,6 +599,110 @@ export function scoreMatch(
   return commit(next, { event: outcome.event, gameOver, matchOver }, activity);
 }
 
+/**
+ * Applies deterministic rating replay after a result change. Ineligible
+ * matches produce no ledger rows; eligible ones are appended/superseded.
+ */
+function applyRatingReplay(
+  db: ClubDatabase,
+  ctx: CommandContext,
+  reason: string,
+): { db: ClubDatabase; activity: ReturnType<typeof audit>[] } {
+  const replay = replayRatingLedger(db, ctx, { reason });
+  if (!replay.changed) return { db, activity: [] };
+  return {
+    db: replay.db,
+    activity: [
+      audit(
+        ctx,
+        "rating.replay",
+        "rating-application",
+        null,
+        `Rating replay (${reason}): ${replay.appended} application(s) appended, ${replay.superseded} superseded. History is preserved.`,
+      ),
+    ],
+  };
+}
+
+/**
+ * Materializes any bracket node unlocked by a newly recorded result. Only
+ * missing nodes are created; existing matches and results are never rewritten.
+ */
+function advanceBracketAfterResult(
+  db: ClubDatabase,
+  tournamentId: ID | null,
+  ctx: CommandContext,
+): { db: ClubDatabase; activity: ReturnType<typeof audit>[] } {
+  if (tournamentId === null) return { db, activity: [] };
+  const tournament = db.tournaments.find((candidate) => candidate.id === tournamentId);
+  if (!tournament) return { db, activity: [] };
+  const advanced = advanceTournamentBracket({
+    tournament,
+    entries: db.tournamentEntries.filter((entry) => entry.tournamentId === tournamentId),
+    matches: db.matches,
+    references: db.tournamentMatchReferences,
+    players: db.players,
+    settings: db.settings,
+    now: ctx.now,
+    createId: ctx.createId,
+  });
+  if (advanced.createdMatchIds.length === 0 && advanced.createdByeCount === 0) return { db, activity: [] };
+  return {
+    db: { ...db, matches: advanced.matches, tournamentMatchReferences: advanced.references },
+    activity: [
+      audit(
+        ctx,
+        "tournament.progression",
+        "tournament",
+        tournamentId,
+        `Bracket advanced: ${advanced.createdMatchIds.length} match(es) created${advanced.createdByeCount > 0 ? `, ${advanced.createdByeCount} bye(s) recorded` : ""}.`,
+      ),
+    ],
+  };
+}
+
+/** Flags already-linked downstream bracket matches for explicit host review. */
+function flagDependentTournamentMatches(
+  db: ClubDatabase,
+  sourceMatchId: ID,
+  reason: string,
+  ctx: CommandContext,
+): ClubDatabase {
+  const dependentIds = new Set(dependentTournamentMatchIds(db.tournamentMatchReferences, sourceMatchId));
+  if (dependentIds.size === 0) return db;
+  return {
+    ...db,
+    matches: db.matches.map((candidate) =>
+      dependentIds.has(candidate.id)
+        ? { ...candidate, reviewRequired: true, reviewReason: reason, updatedAt: ctx.now }
+        : candidate,
+    ),
+  };
+}
+
+function currentResultVersion(
+  match: Match,
+  resultKind: MatchResultKind,
+  games: MatchGame[],
+  winner: SideId,
+  ctx: CommandContext,
+  extra: { correctionReason?: string | null; administrativeReason?: string | null; administrativeActor?: string | null },
+): MatchResultVersion {
+  return {
+    id: ctx.createId(),
+    matchId: match.id,
+    version: match.resultVersion + 1,
+    resultKind,
+    games,
+    winner,
+    correctionReason: extra.correctionReason ?? null,
+    administrativeReason: extra.administrativeReason ?? null,
+    administrativeActor: extra.administrativeActor ?? null,
+    timestamp: ctx.now,
+    hostLabel: match.hostLabel,
+  };
+}
+
 export function completeMatch(
   db: ClubDatabase,
   input: { matchId: ID },
@@ -497,16 +732,7 @@ export function completeMatch(
 
   const games = session.current.gameResults;
   const winner = session.current.matchWinner;
-  const version: MatchResultVersion = {
-    id: ctx.createId(),
-    matchId: match.id,
-    version: 1,
-    games,
-    winner,
-    correctionReason: null,
-    timestamp: ctx.now,
-    hostLabel: null,
-  };
+  const version = currentResultVersion(match, "played", games, winner, ctx, {});
   const matches = db.matches.map((candidate) =>
     candidate.id === match.id
       ? {
@@ -516,24 +742,32 @@ export function completeMatch(
           winner,
           completedAt: ctx.now,
           resultVersion: 1,
+          ratingEligibility: eligibilityFor(candidate.category, "completed", candidate.resultKind),
           updatedAt: ctx.now,
         }
       : candidate,
   );
-  const next: ClubDatabase = {
+  const completed: ClubDatabase = {
     ...db,
     matches,
     liveMatchSnapshots: db.liveMatchSnapshots.filter((candidate) => candidate.matchId !== match.id),
     matchResultVersions: [...db.matchResultVersions, version],
+    sessionParticipants: restartWaiting(db, match.sessionId, sidePlayerIds(match), ctx.now, match.id),
   };
-  return commit(next, undefined, [
+  const advanced = advanceBracketAfterResult(completed, match.tournamentId, ctx);
+  const replayed = applyRatingReplay(advanced.db, ctx, "Completed match applied under dinkr-rating-v1.");
+  return commit(replayed.db, undefined, [
     audit(
       ctx,
       "match.complete",
       "match",
       match.id,
-      `Match completed: ${winner === "A" ? match.sides.A.label : match.sides.B.label} won ${games.length} game(s). No rating was applied.`,
+      `Match completed: ${winner === "A" ? match.sides.A.label : match.sides.B.label} won ${games.length} game(s).${
+        match.ratingEligibility.eligible ? " Rating applied." : " No rating was applied."
+      }`,
     ),
+    ...advanced.activity,
+    ...replayed.activity,
   ]);
 }
 
@@ -547,19 +781,245 @@ export function voidMatch(
   if (match.status === "void") return commandFailed([commandIssue("matchId", "This match is already void.")]);
   const reason = input.reason.trim();
   if (!reason) return commandFailed([commandIssue("reason", "A reason is required to void a match.")]);
+  if (match.locked) {
+    return commandFailed([commandIssue("matchId", "This match is locked. Unlock it explicitly before voiding.")]);
+  }
 
   const matches = db.matches.map((candidate) =>
     candidate.id === match.id
-      ? { ...candidate, status: "void" as const, voidReason: reason, voidedAt: ctx.now, updatedAt: ctx.now }
+      ? {
+          ...candidate,
+          status: "void" as const,
+          ratingEligibility: eligibilityFor(candidate.category, "void", candidate.resultKind),
+          voidReason: reason,
+          voidedAt: ctx.now,
+          updatedAt: ctx.now,
+        }
       : candidate,
   );
-  const next: ClubDatabase = {
+  const voided: ClubDatabase = {
     ...db,
     matches,
     liveMatchSnapshots: db.liveMatchSnapshots.filter((candidate) => candidate.matchId !== match.id),
+    sessionParticipants: restartWaiting(db, match.sessionId, sidePlayerIds(match), ctx.now, match.id),
   };
-  return commit(next, undefined, [
+  const flagged = flagDependentTournamentMatches(
+    voided,
+    match.id,
+    `Upstream match ${match.id} was voided: ${reason}`,
+    ctx,
+  );
+  const replayed = applyRatingReplay(flagged, ctx, "Voided match effect retired by deterministic replay.");
+  return commit(replayed.db, undefined, [
     audit(ctx, "match.void", "match", match.id, `Match voided: ${reason}`),
+    ...replayed.activity,
+  ]);
+}
+
+/**
+ * Appends a corrected result version. Earlier versions are never overwritten.
+ * Downstream tournament matches that depend on this match are flagged for
+ * explicit host review instead of being silently rewritten (O-5).
+ */
+export function correctMatchResult(
+  db: ClubDatabase,
+  input: {
+    matchId: ID;
+    games?: RecordedGameInput[];
+    administrativeWinner?: SideId;
+    reason: string;
+    hostLabel?: string | null;
+  },
+  ctx: CommandContext,
+): CommandResult<{ version: number }> {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.status !== "completed") {
+    return commandFailed([commandIssue("matchId", "Only a completed match can be corrected.")]);
+  }
+  const reason = input.reason.trim();
+  if (!reason) return commandFailed([commandIssue("reason", "A correction reason is required.")]);
+
+  let games: MatchGame[];
+  let winner: SideId;
+  if (match.resultKind === "played") {
+    if (!input.games) return commandFailed([commandIssue("games", "Enter the corrected game scores.")]);
+    const validated = validatePlayedGames(match, input.games);
+    if (!validated.ok) return validated;
+    games = validated.games;
+    winner = validated.winner;
+  } else {
+    if (!input.administrativeWinner) {
+      return commandFailed([commandIssue("administrativeWinner", "Choose the winning side for this administrative result.")]);
+    }
+    winner = input.administrativeWinner;
+    games = administrativeGames(match.scoring.bestOf, winner);
+  }
+
+  const version = currentResultVersion(match, match.resultKind, games, winner, ctx, {
+    correctionReason: reason,
+    administrativeReason: match.administrativeReason,
+    administrativeActor: match.administrativeActor,
+  });
+  const correctedMatch: Match = {
+    ...match,
+    games,
+    winner,
+    resultVersion: version.version,
+    ratingEligibility: eligibilityFor(match.category, "completed", match.resultKind),
+    updatedAt: ctx.now,
+    hostLabel: input.hostLabel === undefined ? match.hostLabel : input.hostLabel,
+  };
+  const matches = db.matches.map((candidate) => (candidate.id === match.id ? correctedMatch : candidate));
+
+  // Flag tournament matches fed by this result for explicit host review (O-5).
+  const correctedBase: ClubDatabase = {
+    ...db,
+    matches,
+    matchResultVersions: [...db.matchResultVersions, version],
+  };
+  const corrected = flagDependentTournamentMatches(
+    correctedBase,
+    match.id,
+    `Upstream match ${match.id} was corrected: ${reason}`,
+    ctx,
+  );
+  const replayed = applyRatingReplay(corrected, ctx, "Corrected result replayed chronologically.");
+  return commit(replayed.db, { version: version.version }, [
+    audit(
+      ctx,
+      "match.correct",
+      "match",
+      match.id,
+      `Result corrected to version ${version.version}: ${reason}. Earlier versions preserved.`,
+    ),
+    ...replayed.activity,
+  ]);
+}
+
+function administrativeGames(bestOf: number, winner: SideId): MatchGame[] {
+  const needed = gamesNeeded(bestOf);
+  return Array.from({ length: needed }, (_, index) => ({
+    gameNumber: index + 1,
+    scoreA: winner === "A" ? 11 : 0,
+    scoreB: winner === "B" ? 11 : 0,
+    winner,
+  }));
+}
+
+/**
+ * Records a forfeit or walkover: a distinct administrative result with the
+ * owner-defined 11-0 games. It never affects ratings or played statistics.
+ */
+export function recordAdministrativeResult(
+  db: ClubDatabase,
+  input: {
+    matchId: ID;
+    resultKind: Extract<MatchResultKind, "forfeit" | "walkover">;
+    winner: SideId;
+    reason: string;
+    actor?: string | null;
+  },
+  ctx: CommandContext,
+): CommandResult {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.status === "completed") {
+    return commandFailed([
+      commandIssue("matchId", "This match already has a result. Use the correction workflow instead."),
+    ]);
+  }
+  if (match.status === "void") {
+    return commandFailed([commandIssue("matchId", "A void match cannot record an administrative result.")]);
+  }
+  if (match.status === "in-progress") {
+    return commandFailed([
+      commandIssue("matchId", "Resolve the in-progress match explicitly (complete or void) before recording a forfeit/walkover."),
+    ]);
+  }
+  if (db.liveMatchSnapshots.some((snapshot) => snapshot.matchId === match.id)) {
+    return commandFailed([commandIssue("matchId", "This match has live scoring state; resolve it first.")]);
+  }
+  if (input.winner !== "A" && input.winner !== "B") {
+    return commandFailed([commandIssue("winner", "Choose which side receives the administrative win.")]);
+  }
+  const reason = input.reason.trim();
+  if (!reason) return commandFailed([commandIssue("reason", "A reason is required for a forfeit/walkover.")]);
+  const actor = input.actor?.trim() || null;
+  const games = administrativeGames(match.scoring.bestOf, input.winner);
+
+  const matches = db.matches.map((candidate) =>
+    candidate.id === match.id
+      ? {
+          ...candidate,
+          status: "completed" as const,
+          resultKind: input.resultKind,
+          administrativeReason: reason,
+          administrativeActor: actor,
+          games,
+          winner: input.winner,
+          completedAt: ctx.now,
+          resultVersion: 1,
+          ratingEligibility: eligibilityFor(candidate.category, "completed", input.resultKind),
+          updatedAt: ctx.now,
+        }
+      : candidate,
+  );
+  const version: MatchResultVersion = {
+    id: ctx.createId(),
+    matchId: match.id,
+    version: 1,
+    resultKind: input.resultKind,
+    games,
+    winner: input.winner,
+    correctionReason: null,
+    administrativeReason: reason,
+    administrativeActor: actor,
+    timestamp: ctx.now,
+    hostLabel: match.hostLabel,
+  };
+  const next: ClubDatabase = {
+    ...db,
+    matches,
+    matchResultVersions: [...db.matchResultVersions, version],
+    sessionParticipants: restartWaiting(db, match.sessionId, sidePlayerIds(match), ctx.now, match.id),
+  };
+  const advanced = advanceBracketAfterResult(next, match.tournamentId, ctx);
+  return commit(advanced.db, undefined, [
+    audit(
+      ctx,
+      `match.${input.resultKind}`,
+      "match",
+      match.id,
+      `${input.resultKind === "forfeit" ? "Forfeit" : "Walkover"} recorded for ${
+        input.winner === "A" ? match.sides.A.label : match.sides.B.label
+      }: ${reason}. No rating was applied.`,
+    ),
+    ...advanced.activity,
+  ]);
+}
+
+/** Locks protect a match from automatic generation/regeneration (M-6). */
+export function setMatchLock(
+  db: ClubDatabase,
+  input: { matchId: ID; locked: boolean; reason?: string },
+  ctx: CommandContext,
+): CommandResult {
+  const match = db.matches.find((candidate) => candidate.id === input.matchId);
+  if (!match) return commandFailed([commandIssue("matchId", "Unknown match.")]);
+  if (match.locked === input.locked) return unchanged(db, undefined);
+  const matches = db.matches.map((candidate) =>
+    candidate.id === match.id ? { ...candidate, locked: input.locked, updatedAt: ctx.now } : candidate,
+  );
+  const reason = input.reason?.trim();
+  return commit({ ...db, matches }, undefined, [
+    audit(
+      ctx,
+      input.locked ? "match.lock" : "match.unlock",
+      "match",
+      match.id,
+      `Match ${input.locked ? "locked against automatic changes" : "unlocked"}${reason ? `: ${reason}` : "."}`,
+    ),
   ]);
 }
 
@@ -570,10 +1030,62 @@ export interface RecordedGameInput {
   scoreB: number;
 }
 
+function validatePlayedGames(
+  match: Match,
+  input: RecordedGameInput[],
+): { ok: true; games: MatchGame[]; winner: SideId } | { ok: false; issues: ReturnType<typeof commandIssue>[] } {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { ok: false, issues: [commandIssue("games", "Enter at least one game score.")] };
+  }
+  if (input.length > match.scoring.bestOf) {
+    return {
+      ok: false,
+      issues: [commandIssue("games", `A best-of-${match.scoring.bestOf} match cannot have more than ${match.scoring.bestOf} games.`)],
+    };
+  }
+  const needed = gamesNeeded(match.scoring.bestOf);
+  let winsA = 0;
+  let winsB = 0;
+  const games: MatchGame[] = [];
+  for (let index = 0; index < input.length; index += 1) {
+    const { scoreA, scoreB } = input[index];
+    if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0) {
+      return { ok: false, issues: [commandIssue("games", `Game ${index + 1} needs whole, non-negative scores.`)] };
+    }
+    if (scoreA === scoreB) {
+      return { ok: false, issues: [commandIssue("games", `Game ${index + 1} cannot end in a tie.`)] };
+    }
+    if (winsA >= needed || winsB >= needed) {
+      return { ok: false, issues: [commandIssue("games", "A game cannot follow a decided match.")] };
+    }
+    const winner: SideId = scoreA > scoreB ? "A" : "B";
+    if (!hasWonGame(Math.max(scoreA, scoreB), Math.min(scoreA, scoreB), match.scoring)) {
+      return {
+        ok: false,
+        issues: [
+          commandIssue(
+            "games",
+            `Game ${index + 1} (${scoreA}–${scoreB}) is not a valid winning score for target ${match.scoring.targetScore} with win by 2.`,
+          ),
+        ],
+      };
+    }
+    if (winner === "A") winsA += 1;
+    else winsB += 1;
+    games.push({ gameNumber: index + 1, scoreA, scoreB, winner });
+  }
+  if (winsA !== needed && winsB !== needed) {
+    return {
+      ok: false,
+      issues: [commandIssue("games", `The match is not finished: one side needs ${needed} game win(s).`)],
+    };
+  }
+  return { ok: true, games, winner: winsA > winsB ? "A" : "B" };
+}
+
 /**
  * Records a final result for a scheduled tournament match using the match's
- * own stored scoring rules. Only the first result is accepted: correction
- * policy is unresolved (§18.9), so completed results stay protected.
+ * own stored scoring rules. Corrections go through `correctMatchResult`.
  */
 export function recordMatchResult(
   db: ClubDatabase,
@@ -590,7 +1102,7 @@ export function recordMatchResult(
   }
   if (match.status === "completed") {
     return commandFailed([
-      commandIssue("matchId", "This match already has a result. Result correction is not approved yet."),
+      commandIssue("matchId", "This match already has a result. Use the correction workflow instead."),
     ]);
   }
   if (match.status !== "scheduled") {
@@ -601,62 +1113,15 @@ export function recordMatchResult(
       commandIssue("matchId", "This match has live scoring state; finish it through the scoring screen or void it."),
     ]);
   }
-  const ruleIssues = validateRules(match.scoring);
+  const ruleIssues = validateApprovedRules(match.scoring);
   if (ruleIssues.length > 0) {
     return commandFailed(ruleIssues.map((message) => commandIssue("scoring", message)));
   }
-  if (!Array.isArray(input.games) || input.games.length === 0) {
-    return commandFailed([commandIssue("games", "Enter at least one game score.")]);
-  }
-  if (input.games.length > match.scoring.bestOf) {
-    return commandFailed([
-      commandIssue("games", `A best-of-${match.scoring.bestOf} match cannot have more than ${match.scoring.bestOf} games.`),
-    ]);
-  }
+  const validated = validatePlayedGames(match, input.games);
+  if (!validated.ok) return commandFailed(validated.issues);
+  const { games, winner } = validated;
 
-  const needed = gamesNeeded(match.scoring.bestOf);
-  let winsA = 0;
-  let winsB = 0;
-  const games: MatchGame[] = [];
-  for (let index = 0; index < input.games.length; index += 1) {
-    const { scoreA, scoreB } = input.games[index];
-    if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0) {
-      return commandFailed([commandIssue("games", `Game ${index + 1} needs whole, non-negative scores.`)]);
-    }
-    if (scoreA === scoreB) {
-      return commandFailed([commandIssue("games", `Game ${index + 1} cannot end in a tie.`)]);
-    }
-    if (winsA >= needed || winsB >= needed) {
-      return commandFailed([commandIssue("games", "A game cannot follow a decided match.")]);
-    }
-    const winner: SideId = scoreA > scoreB ? "A" : "B";
-    if (!hasWonGame(Math.max(scoreA, scoreB), Math.min(scoreA, scoreB), match.scoring)) {
-      return commandFailed([
-        commandIssue(
-          "games",
-          `Game ${index + 1} (${scoreA}–${scoreB}) is not a valid winning score for target ${match.scoring.targetScore}${match.scoring.winByTwo ? " with win by 2" : ""}.`,
-        ),
-      ]);
-    }
-    if (winner === "A") winsA += 1;
-    else winsB += 1;
-    games.push({ gameNumber: index + 1, scoreA, scoreB, winner });
-  }
-  if (winsA !== needed && winsB !== needed) {
-    return commandFailed([commandIssue("games", `The match is not finished: one side needs ${needed} game win(s).`)]);
-  }
-
-  const winner: SideId = winsA > winsB ? "A" : "B";
-  const version: MatchResultVersion = {
-    id: ctx.createId(),
-    matchId: match.id,
-    version: 1,
-    games,
-    winner,
-    correctionReason: null,
-    timestamp: ctx.now,
-    hostLabel: null,
-  };
+  const version = currentResultVersion(match, "played", games, winner, ctx, {});
   const matches = db.matches.map((candidate) =>
     candidate.id === match.id
       ? {
@@ -666,6 +1131,7 @@ export function recordMatchResult(
           winner,
           completedAt: ctx.now,
           resultVersion: 1,
+          ratingEligibility: eligibilityFor(candidate.category, "completed", candidate.resultKind),
           updatedAt: ctx.now,
         }
       : candidate,
@@ -675,7 +1141,9 @@ export function recordMatchResult(
     matches,
     matchResultVersions: [...db.matchResultVersions, version],
   };
-  return commit(next, { winner, games }, [
+  const advanced = advanceBracketAfterResult(next, match.tournamentId, ctx);
+  const replayed = applyRatingReplay(advanced.db, ctx, "Tournament result recorded.");
+  return commit(replayed.db, { winner, games }, [
     audit(
       ctx,
       "match.result-record",
@@ -683,7 +1151,10 @@ export function recordMatchResult(
       match.id,
       `Result recorded for ${match.sides.A.label} vs ${match.sides.B.label}: ${games
         .map((game) => `${game.scoreA}–${game.scoreB}`)
-        .join(", ")}. No rating was applied.`,
+        .join(", ")}.${match.ratingEligibility.eligible ? " Rating applied." : " No rating was applied."}`,
     ),
+    ...advanced.activity,
+    ...replayed.activity,
   ]);
 }
+

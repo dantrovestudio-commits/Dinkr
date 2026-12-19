@@ -22,7 +22,7 @@ import { validateClubDatabase } from '../../src/domain/validation';
 import { addPlayer, freshDb } from './helpers/playerFixtures';
 
 const NOW = '2026-12-17T10:00:00.000Z';
-const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 };
+const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
 let counter: number;
 
 beforeEach(() => {
@@ -58,9 +58,14 @@ function baseDb(): ClubDatabase {
     courtIds: ['c1', 'c2'],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: null,
     scoringSnapshot: SCORING,
     status: 'active',
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -121,7 +126,7 @@ describe('manual session match assignment (M5.3)', () => {
       scoring: SCORING,
       winner: null,
     });
-    expect(match.ratingEligibility.eligible).toBe(true);
+    expect(match.ratingEligibility.eligible).toBe(false);
     expect(validateClubDatabase(result.db)).toEqual([]);
     expect(result.db.activityLog.at(-1)?.action).toBe('match.create');
   });
@@ -362,12 +367,17 @@ describe('session completion and metrics (M5.5)', () => {
 
   it('derives metrics from completed matches only and separates matches from games', () => {
     const db = baseDb();
-    db.openPlaySessions[0].scoringSnapshot = { mode: 'side-out', targetScore: 1, winByTwo: false, bestOf: 3 };
+    db.openPlaySessions[0].scoringSnapshot = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
     const assigned = ok(assign(db));
     const live = ok(startSessionMatch(assigned.db, { matchId: assigned.value, firstServer: 'A' }, ctx()));
-    let next = ok(scoreMatch(live.db, { matchId: assigned.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+    let next = live.db;
+    for (let point = 0; point < 11; point += 1) {
+      next = ok(scoreMatch(next, { matchId: assigned.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+    }
     next = ok(scoreMatch(next, { matchId: assigned.value, action: { type: 'start-next-game' } }, ctx())).db;
-    next = ok(scoreMatch(next, { matchId: assigned.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+    for (let point = 0; point < 11; point += 1) {
+      next = ok(scoreMatch(next, { matchId: assigned.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+    }
     const completed = ok(completeMatch(next, { matchId: assigned.value }, ctx())).db;
 
     const scheduled = ok(assign(completed, { courtId: 'c2', sideA: ['p2', 'p3'], sideB: ['p1', 'p4'] }));

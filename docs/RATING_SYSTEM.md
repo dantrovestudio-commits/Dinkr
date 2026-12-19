@@ -271,13 +271,13 @@ Correction procedure:
 
 Voiding/cancelling a previously eligible completed match uses supersession/replay; old rows remain. Duplicate submission/retry/restore must be idempotent: one active ledger application per player/match/source-result-version and deterministic replay must never duplicate active entries.
 
-## 8. Current implementation gap (Stage 1 snapshot)
+## 8. Implementation status
 
-At baseline commit `904aeb5`:
+Implemented in Stage 2 (`src/domain/rating/engine.ts`, `src/domain/rating/replay.ts`):
 
-- Existing `RatingApplication` stores `ratingBefore`, `delta`, `ratingAfter`, `parameterVersion`, `formulaVersion`, `matchId`, `reversalReference`, `kind`, `reason`, but lacks explicit fields required above such as `matchCategory`, `sourceResultVersion`, and supersession metadata; a versioned schema migration is required in Stage 2.
-- The app intentionally does not calculate match-derived rating changes, formula replay, or automatic correction replay.
-- The ledger/projection can display entries and detect inconsistencies against the surviving baseline, but the owner formula above is not yet implemented.
-- Settings rating parameter defaults match `dinkr-rating-v1`, but formula execution and replay remain to be implemented in Stage 2.
+- `dinkr-rating-v1` calculation with shared `Effective_K`, margin over actually played games, clamp before half-away-from-zero rounding, the 2.00 floor, and the stored change always equal to `new - previous`.
+- Eligibility derived from category, completion and result kind; forfeits/walkovers and ineligible categories never create ledger rows.
+- Per-match parameter snapshots; append-only ledger rows with match category, source result version, calculation parameters/versions, supersession and replay metadata; deterministic chronological replay from initial-assessment baselines.
+- Completion, void and correction commands run replay atomically. Golden examples 1–7 are covered by unit tests.
 
-Do not describe rating application or replay as complete until Stage 2 implements the formula and golden tests from this document.
+Remaining gap: a host-facing preview for an explicit parameter-changing historical replay (§2) is not yet exposed in the UI.

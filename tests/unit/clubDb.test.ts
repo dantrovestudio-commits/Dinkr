@@ -64,7 +64,7 @@ describe('versioned club database storage', () => {
 
     expect(result.source).toBe('new');
     expect(result.persisted).toBe(true);
-    expect(result.db.schemaVersion).toBe(2);
+    expect(result.db.schemaVersion).toBe(3);
     expect(result.db.players).toEqual([]);
     expect(result.db.matches).toEqual([]);
     expect(result.db.events).toEqual([]);
@@ -381,13 +381,13 @@ describe('corrupt data recovery', () => {
   });
 
   it('refuses to interpret a newer schema version and leaves it untouched', () => {
-    const raw = JSON.stringify({ schemaVersion: 3, futureField: true });
+    const raw = JSON.stringify({ schemaVersion: 4, futureField: true });
     store = memoryStorage({ [CLUB_DB_KEY]: raw });
 
     const result = loadClubState(store, NOW);
     expect(result.status).toBe('unsupported');
     if (result.status !== 'unsupported') return;
-    expect(result.schemaVersion).toBe(3);
+    expect(result.schemaVersion).toBe(4);
     expect(result.raw).toBe(raw);
     expect(store.getItem(CLUB_DB_KEY)).toBe(raw);
     expect(store.getItem(CLUB_RESCUE_KEY)).toBeNull();
@@ -407,7 +407,7 @@ describe('format-2 backup envelope and restore', () => {
       app: 'Dinkr',
       kind: 'dinkr-backup',
       format: 2,
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: '2026-12-16T12:30:00.000Z',
     });
     expect(Object.keys(backup.payload).sort()).toEqual(Object.keys(createEmptyClubDatabase(NOW)).sort());
@@ -461,7 +461,7 @@ describe('format-2 backup envelope and restore', () => {
     expect(validateClubBackup(JSON.stringify({ ...valid, app: 'Other' })).ok).toBe(false);
     expect(validateClubBackup(JSON.stringify({ ...valid, kind: 'other' })).ok).toBe(false);
     expect(validateClubBackup(JSON.stringify({ ...valid, format: 3 })).ok).toBe(false);
-    expect(validateClubBackup(JSON.stringify({ ...valid, schemaVersion: 3 })).ok).toBe(false);
+    expect(validateClubBackup(JSON.stringify({ ...valid, schemaVersion: 1 })).ok).toBe(false);
     expect(validateClubBackup(JSON.stringify({ ...valid, exportedAt: 'not-a-date' })).ok).toBe(false);
     expect(validateClubBackup(JSON.stringify({ ...valid, payload: null })).ok).toBe(false);
 

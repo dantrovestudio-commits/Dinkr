@@ -4,6 +4,7 @@ import type { RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
 import { createTournament, updateTournament } from "../../domain/commands/tournaments";
 import type { ClubDatabase, Tournament } from "../../domain/types";
+import { DEFAULT_SCORING_CONFIG } from "../../domain/defaults";
 import Dialog from "../Dialog";
 import { ENTRY_MODE_LABEL, TOURNAMENT_FORMAT_LABEL } from "./tournamentFormat";
 
@@ -46,10 +47,12 @@ export default function TournamentFormDialog({
   const [format, setFormat] = useState(tournament?.format ?? "doubles");
   const [tournamentFormat, setTournamentFormat] = useState(tournament?.tournamentFormat ?? "round-robin");
   const [entryMode, setEntryMode] = useState(tournament?.entryMode ?? "fixed-doubles");
-  const [target, setTarget] = useState(tournament?.scoringSnapshot?.targetScore.toString() ?? "");
-  const [bestOf, setBestOf] = useState(tournament?.scoringSnapshot?.bestOf.toString() ?? "");
+  // New tournaments start from the approved club default; edited ones keep their snapshot.
+  const defaultScoring = db.settings.scoringDefaults ?? DEFAULT_SCORING_CONFIG;
+  const [target, setTarget] = useState(tournament?.scoringSnapshot?.targetScore.toString() ?? defaultScoring.targetScore.toString());
+  const [bestOf, setBestOf] = useState(tournament?.scoringSnapshot?.bestOf.toString() ?? defaultScoring.bestOf.toString());
   const [winByTwo, setWinByTwo] = useState<"" | "yes" | "no">(
-    tournament?.scoringSnapshot ? (tournament.scoringSnapshot.winByTwo ? "yes" : "no") : "",
+    tournament?.scoringSnapshot ? (tournament.scoringSnapshot.winByTwo ? "yes" : "no") : defaultScoring.winByTwo ? "yes" : "",
   );
   const [eventId, setEventId] = useState(
     tournament
@@ -75,22 +78,19 @@ export default function TournamentFormDialog({
   const submit = (formEvent: FormEvent) => {
     formEvent.preventDefault();
     const local: CommandIssue[] = [];
-    const hasAnyScoring = target.trim() !== "" || bestOf.trim() !== "" || winByTwo !== "";
-    if (hasAnyScoring && (target.trim() === "" || bestOf.trim() === "" || winByTwo === "")) {
-      local.push({ path: "scoring", message: "Enter target, best-of and win-by-two together, or leave all three empty." });
+    if (target.trim() === "" || bestOf.trim() === "" || winByTwo === "") {
+      local.push({ path: "scoring", message: "Enter target, best-of and win-by-two." });
     }
     if (local.length > 0) {
       setIssues(local);
       return;
     }
-    const scoring = hasAnyScoring
-      ? {
-          mode: "side-out" as const,
-          targetScore: Number(target),
-          winByTwo: winByTwo === "yes",
-          bestOf: Number(bestOf),
-        }
-      : null;
+    const scoring = {
+      mode: "side-out" as const,
+      targetScore: Number(target),
+      winByTwo: winByTwo === "yes",
+      bestOf: Number(bestOf),
+    };
     const input = {
       name,
       date,

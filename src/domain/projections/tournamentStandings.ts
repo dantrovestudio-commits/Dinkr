@@ -175,11 +175,16 @@ export function deriveTournamentStandings(db: ClubDatabase, tournamentId: ID): S
         inconsistencies.push(`Round ${round.round} references an unknown entry.`);
         continue;
       }
-      if (countedMatches.has(view.reference.matchId)) {
-        inconsistencies.push(`Match ${view.reference.matchId} is referenced more than once.`);
+      const referenceMatchId = view.reference.matchId;
+      if (referenceMatchId === null) {
+        inconsistencies.push(`Round ${round.round} references a bracket node without a match.`);
         continue;
       }
-      countedMatches.add(view.reference.matchId);
+      if (countedMatches.has(referenceMatchId)) {
+        inconsistencies.push(`Match ${referenceMatchId} is referenced more than once.`);
+        continue;
+      }
+      countedMatches.add(referenceMatchId);
       const match = view.match;
       if (!match) {
         inconsistencies.push(`Round ${round.round} references a missing match.`);
@@ -267,4 +272,138 @@ export function deriveTournamentStandings(db: ClubDatabase, tournamentId: ID): S
     hasResults: completedMatches > 0,
     inconsistencies,
   };
+}
+
+// ————— Pool standings (P-3, P-5) —————
+
+export interface PoolStandingsGroup {
+  poolId: ID;
+  poolName: string;
+  rows: StandingRow[];
+  ties: StandingsTie[];
+  completedMatches: number;
+  scheduledMatches: number;
+  inProgressMatches: number;
+  totalMatches: number;
+  /** True when every pool fixture is resolved (completed or void). */
+  resolved: boolean;
+}
+
+/**
+ * Per-pool standings over completed pool matches only. Administrative
+ * forfeits count through their owner-defined administrative scores (their
+ * stored games); scheduled, in-progress and void matches never count.
+ * Unresolved sporting ties are flagged, never ordered by an invented rule.
+ */
+export function derivePoolStandings(db: ClubDatabase, tournamentId: ID): PoolStandingsGroup[] | null {
+  const tournament = db.tournaments.find((candidate) => candidate.id === tournamentId);
+  if (!tournament) return null;
+  const entries = db.tournamentEntries.filter((entry) => entry.tournamentId === tournamentId);
+  const entryById = new Map(entries.map((entry) => [entry.id, entry]));
+  const matchById = new Map(db.matches.map((match) => [match.id, match]));
+  const pools = db.tournamentPools
+    .filter((pool) => pool.tournamentId === tournamentId)
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+
+  return pools.map((pool) => {
+    const poolEntries = pool.entryIds
+      .map((entryId) => entryById.get(entryId))
+      .filter((entry): entry is TournamentEntry => entry !== undefined);
+    const totals = new Map<ID, Totals>(
+      poolEntries.map((entry) => [
+        entry.id,
+        { played: 0, wins: 0, losses: 0, pointsFor: 0, pointsAgainst: 0, remaining: 0, byes: 0 },
+      ]),
+    );
+    const headToHead = new Map<string, Map<ID, number>>();
+    let completedMatches = 0;
+    let scheduledMatches = 0;
+    let inProgressMatches = 0;
+
+    const references = db.tournamentMatchReferences.filter(
+      (reference) => reference.tournamentId === tournamentId && reference.stage === "pool" && reference.poolId === pool.id,
+    );
+    for (const reference of references) {
+      const a = reference.sideEntryIds?.A ?? (reference.slotA.type === "entrant" ? reference.slotA.entryId : null);
+      const b = reference.sideEntryIds?.B ?? (reference.slotB.type === "entrant" ? reference.slotB.entryId : null);
+      if (!a || !b || !totals.has(a) || !totals.has(b)) continue;
+      const match = reference.matchId === null ? null : matchById.get(reference.matchId);
+      if (!match || match.status === "scheduled") {
+        scheduledMatches += 1;
+        totals.get(a)!.remaining += 1;
+        totals.get(b)!.remaining += 1;
+        continue;
+      }
+      if (match.status === "in-progress") {
+        inProgressMatches += 1;
+        continue;
+      }
+      if (match.status !== "completed" || match.winner === null) continue;
+      completedMatches += 1;
+      const sideA = totals.get(a)!;
+      const sideB = totals.get(b)!;
+      sideA.played += 1;
+      sideB.played += 1;
+      const winner = match.winner === "A" ? a : b;
+      const loser = match.winner === "A" ? b : a;
+      totals.get(winner)!.wins += 1;
+      totals.get(loser)!.losses += 1;
+      let pointsA = 0;
+      let pointsB = 0;
+      for (const game of match.games) {
+        pointsA += game.scoreA;
+        pointsB += game.scoreB;
+      }
+      sideA.pointsFor += pointsA;
+      sideA.pointsAgainst += pointsB;
+      sideB.pointsFor += pointsB;
+      sideB.pointsAgainst += pointsA;
+      const key = pairKey(a, b);
+      const record = headToHead.get(key) ?? new Map<ID, number>();
+      record.set(winner, (record.get(winner) ?? 0) + 1);
+      headToHead.set(key, record);
+    }
+
+    const rawRows: StandingRow[] = poolEntries.map((entry) => {
+      const total = totals.get(entry.id)!;
+      return {
+        entryId: entry.id,
+        entryName: entry.name,
+        playerNames: entry.playerIds.map(
+          (playerId) => db.players.find((player) => player.id === playerId)?.fullName ?? playerId,
+        ),
+        status: entry.status,
+        played: total.played,
+        wins: total.wins,
+        losses: total.losses,
+        pointsFor: total.pointsFor,
+        pointsAgainst: total.pointsAgainst,
+        differential: total.pointsFor - total.pointsAgainst,
+        remaining: total.remaining,
+        byes: total.byes,
+        position: null,
+        tied: false,
+      };
+    });
+    const ranked =
+      completedMatches > 0
+        ? rankRows(rawRows, headToHead)
+        : {
+            rows: rawRows
+              .sort((a, b) => a.entryName.localeCompare(b.entryName))
+              .map((row) => ({ ...row, position: null, tied: false })),
+            ties: [],
+          };
+    return {
+      poolId: pool.id,
+      poolName: pool.name,
+      rows: ranked.rows,
+      ties: ranked.ties,
+      completedMatches,
+      scheduledMatches,
+      inProgressMatches,
+      totalMatches: references.length,
+      resolved: scheduledMatches === 0 && inProgressMatches === 0,
+    };
+  });
 }

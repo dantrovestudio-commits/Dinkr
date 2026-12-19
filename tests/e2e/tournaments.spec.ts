@@ -28,6 +28,7 @@ function clubWithSetup(): ClubDatabase {
   db.events.push({
     id: 'e1', name: 'Winter Gathering', type: 'Club gathering', date: '2026-12-20',
     startTime: '09:00', endTime: null, venueId: 'v1', description: '', capacity: null,
+    registrationOpensAt: null, registrationClosesAt: null,
     status: 'planned', notes: '', linkedTournamentId: null, createdAt: NOW, updatedAt: NOW,
   });
   return db;
@@ -184,7 +185,8 @@ test.describe('M9.1 tournament foundation', () => {
     db.tournaments.push({
       id: 't1', name: 'Responsive Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
       courtIds: ['c1', 'c2'], format: 'doubles', tournamentFormat: 'round-robin',
-      entryMode: 'fixed-doubles', scoringSnapshot: null, seedingConfig: {}, qualificationRules: {},
+      entryMode: 'fixed-doubles', scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+      seedingConfig: {}, qualificationRules: {},
       status: 'draft', rosterLockedAt: null, notes: '', createdAt: NOW,
       updatedAt: NOW,
     });
@@ -229,7 +231,7 @@ test.describe('M9.2 round robin engine', () => {
     db.tournaments.push({
       id: 't1', name: 'Round Robin Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
       courtIds: ['c1', 'c2'], format: 'singles', tournamentFormat: 'round-robin', entryMode: 'singles',
-      scoringSnapshot: { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 },
+      scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
       seedingConfig: {}, qualificationRules: {}, status: 'draft', rosterLockedAt: null, notes: '',
       createdAt: NOW, updatedAt: NOW,
     });
@@ -297,7 +299,8 @@ test.describe('M9.2 round robin engine', () => {
     db.tournaments.push({
       id: 't2', name: 'Incomplete Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
       courtIds: [], format: 'singles', tournamentFormat: 'round-robin', entryMode: 'singles',
-      scoringSnapshot: null, seedingConfig: {}, qualificationRules: {}, status: 'draft',
+      scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+      seedingConfig: {}, qualificationRules: {}, status: 'draft',
       rosterLockedAt: null, notes: '', createdAt: NOW, updatedAt: NOW,
     });
     db.tournamentEntries.push({
@@ -307,7 +310,6 @@ test.describe('M9.2 round robin engine', () => {
     await seed(page, db);
     await page.goto('./#/tournaments?tournament=t2');
     const panel = page.locator('section[aria-label="Round Robin fixtures"]');
-    await expect(panel).toContainText('Configure scoring in tournament setup first');
     await expect(panel).toContainText('Add at least two active entries');
     await expect(panel.getByRole('button', { name: 'Generate Round Robin' })).toBeDisabled();
   });

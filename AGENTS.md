@@ -2,7 +2,7 @@
 
 **Read this file first, before touching Dinkr.**
 
-Dinkr is a single-device, local-first, offline-capable PWA for pickleball club and event management, operated by a host/organizer. It is not a player social network, cloud service, or rally-scoring app. Preserve Dinkr's identity, rules, architecture, data safety, and offline-first behavior. This repository is at **Stage 1: owner-authorized rules are permanently documented; Stage 2 implementation has not started.** Baseline application commit is `904aeb5bc798ca8efdb82e7669acb8a286158bd0`.
+Dinkr is a single-device, local-first, offline-capable PWA for pickleball club and event management, operated by a host/organizer. It is not a player social network, cloud service, or rally-scoring app. Preserve Dinkr's identity, rules, architecture, data safety, and offline-first behavior. **Stage 2 implementation is complete and verified locally** on top of the Stage 1 rules documentation (GitHub Pages production verification remains pending deployment authorization); the last fully documented baseline is `904aeb5bc798ca8efdb82e7669acb8a286158bd0`.
 
 ## 1. Mandatory reading order and authority
 
@@ -53,8 +53,8 @@ The addendum and topical rule documents are authoritative. PRD v2.0's old "not a
 8. Confirm root PRD hash unchanged, protected backup untouched, no backup/generated files staged, and diff scoped appropriately.
 9. Commit locally only when appropriate; **do not push or deploy** without explicit owner instruction.
 
-## 5. Stage 1 current state reminder
+## 5. Current implementation state reminder
 
-- Stage 1 changes are documentation-only (`docs/**`, root `AGENTS.md`, root `README.md`); application code, tests, schema, and behavior remain at baseline `904aeb5`.
-- Owner rules are fully documented, but several features (rating formula/ledger replay, weighted matchmaking, event waitlists/guests, non-round-robin tournaments/operations/snapshots/rest, recurring Open Play, versioned schema migration) remain Stage 2 implementation work. See [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for the honest gap list.
+- Stage 2 is complete and verified locally in the working tree: schema **v3** with a pure deterministic v2→v3 migration (`src/domain/migration.ts`), `dinkr-rating-v1` calculation and chronological ledger replay/supersession, approved scoring presets, event capacity/waitlist/two-hour offers/guests/separate attendance, recurring Open Play series generation and scoped edits, the owner-weighted automatic matchmaking generator with host UI, every tournament format with operations/scheduling/snapshots/bracket visualization, and deterministic tournament seeding/pool/qualification/championship/Swiss/standings helpers.
+- Remaining and not to be claimed as done: GitHub Pages production verification (requires an owner-authorized deployment), tournament convenience defaults in Settings (no approved default values exist), and historical replay under edited rating parameters (protected preview/snapshot/audit workflow not implemented; see `docs/DECISION_LOG.md` D-020). See [`docs/PRD_PHASE_TRACKER.md`](./docs/PRD_PHASE_TRACKER.md) for the compliance summary.
 - When in doubt: follow the authoritative docs, preserve data and identity, test, and ask rather than invent.

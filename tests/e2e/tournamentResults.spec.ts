@@ -18,7 +18,7 @@ function clubWithRoundRobinRoster(): ClubDatabase {
   db.tournaments.push({
     id: 't1', name: 'Round Robin Cup', date: '2026-12-20', startTime: '09:00', venueId: 'v1',
     courtIds: ['c1', 'c2'], format: 'singles', tournamentFormat: 'round-robin', entryMode: 'singles',
-    scoringSnapshot: { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 },
+    scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
     seedingConfig: {}, qualificationRules: {}, status: 'draft', rosterLockedAt: null, notes: '',
     createdAt: NOW, updatedAt: NOW,
   });
@@ -58,18 +58,18 @@ test.describe('M9.3 match results and standings', () => {
     await dialog.getByRole('button', { name: 'Save result' }).click();
     await expect(dialog).toContainText('not a valid winning score');
 
-    await dialog.locator('#game-a-0').fill('3');
+    await dialog.locator('#game-a-0').fill('11');
     await dialog.locator('#game-b-0').fill('1');
     await dialog.getByRole('button', { name: 'Save result' }).click();
     await expect(dialog).toContainText('not finished');
 
     await dialog.getByRole('button', { name: 'Add game' }).click();
-    await dialog.locator('#game-a-1').fill('3');
+    await dialog.locator('#game-a-1').fill('11');
     await dialog.locator('#game-b-1').fill('2');
     await dialog.getByRole('button', { name: 'Save result' }).click();
     await expect(dialog).toHaveCount(0);
 
-    await expect(panel).toContainText('3–1, 3–2');
+    await expect(panel).toContainText('11–1, 11–2');
     await expect(panel).toContainText('won by');
 
     const standings = page.locator('section[aria-label="Tournament standings"]');
@@ -81,7 +81,7 @@ test.describe('M9.3 match results and standings', () => {
     // Reload persistence.
     await page.reload();
     await expect(page.locator('section[aria-label="Tournament standings"]')).toContainText('1 completed');
-    await expect(page.locator('section[aria-label="Round Robin fixtures"]')).toContainText('3–1, 3–2');
+    await expect(page.locator('section[aria-label="Round Robin fixtures"]')).toContainText('11–1, 11–2');
 
     // Manual court/queue scheduling persists.
     const scheduling = page.locator('section[aria-label="Tournament scheduling"]');

@@ -39,9 +39,10 @@ function completedMatch(
   options: { eligible?: boolean; category?: Match['category']; completedAt?: string } = {},
 ): { match: Match; version: NonNullable<ClubDatabase['matchResultVersions'][number]> } {
   const games: MatchGame[] = [{ gameNumber: 1, scoreA: 11, scoreB: 7, winner: 'A' }];
+  const category = options.category ?? (options.eligible ? 'open-play' : 'standalone');
   const match: Match = {
     id,
-    category: options.category ?? 'standalone',
+    category,
     sessionId: null,
     eventId: null,
     tournamentId: null,
@@ -51,13 +52,26 @@ function completedMatch(
       B: { label: 'Side B', players: [{ playerId: 'p2', name: 'Bob' }] },
     },
     scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+    ratingParameters: { ...INITIAL_RATING_PARAMETERS },
     games,
     winner: 'A',
     courtId: null,
     scheduledOrder: null,
+    scheduledStartAt: null,
     status: 'completed',
-    ratingEligibility: { eligible: options.eligible ?? true, reason: 'test fixture' },
+    resultKind: 'played',
+    administrativeReason: null,
+    administrativeActor: null,
+    ratingEligibility: {
+      eligible: category === 'open-play' || category === 'internal-mini-tournament',
+      reason: 'test fixture',
+    },
     resultVersion: 1,
+    locked: false,
+    assignmentOrigin: 'manual',
+    overrideReason: null,
+    reviewRequired: false,
+    reviewReason: null,
     createdAt: NOW,
     startedAt: NOW,
     completedAt: options.completedAt ?? NOW,
@@ -73,9 +87,12 @@ function completedMatch(
       id: `v-${id}`,
       matchId: id,
       version: 1,
+      resultKind: 'played',
       games,
       winner: 'A',
       correctionReason: null,
+      administrativeReason: null,
+      administrativeActor: null,
       timestamp: options.completedAt ?? NOW,
       hostLabel: null,
     },
@@ -93,6 +110,8 @@ function makeEvent(id: string, date: string, status: Event['status'] = 'planned'
     venueId: null,
     description: '',
     capacity: null,
+    registrationOpensAt: null,
+    registrationClosesAt: null,
     status,
     notes: '',
     linkedTournamentId: null,
@@ -104,7 +123,7 @@ function makeEvent(id: string, date: string, status: Event['status'] = 'planned'
 describe('club domain defaults', () => {
   it('starts with zero club records and only default configuration', () => {
     const db = createEmptyClubDatabase(NOW);
-    expect(db.schemaVersion).toBe(2);
+    expect(db.schemaVersion).toBe(3);
     expect(validateClubDatabase(db)).toEqual([]);
 
     const recordArrays = [
@@ -130,15 +149,19 @@ describe('club domain defaults', () => {
     expect(db.settings.defaultStartingRating).toBe(DEFAULT_STARTING_RATING);
     expect(db.settings.minimumRating).toBe(DEFAULT_MINIMUM_RATING);
     expect(db.settings.ratingParameters).toEqual(INITIAL_RATING_PARAMETERS);
-    expect(db.settings.ratingParameters.formulaVersion).toBeNull();
+    expect(db.settings.ratingParameters.formulaVersion).toBe('dinkr-rating-v1');
     expect(db.settings.ratingParameters.maximumRating).toBeNull();
     expect(db.settings.scoringDefaults).toEqual({
       mode: 'side-out',
-      targetScore: null,
-      winByTwo: null,
-      bestOf: null,
+      targetScore: 11,
+      winByTwo: true,
+      bestOf: 3,
     });
-    expect(db.settings.openPlayDefaults).toEqual({ format: 'doubles', maxGamesPerPlayer: null });
+    expect(db.settings.openPlayDefaults).toEqual({
+      format: 'doubles',
+      targetCompletedMatches: 3,
+      maxGamesPerPlayer: 4,
+    });
   });
 });
 
@@ -161,7 +184,7 @@ describe('club database validation', () => {
 
     const wrongSchema = { ...createEmptyClubDatabase(NOW), schemaVersion: 1 };
     expect(validateClubDatabase(wrongSchema)).toEqual([
-      { path: 'schemaVersion', message: 'expected schema version 2.' },
+      { path: 'schemaVersion', message: 'expected schema version 3.' },
     ]);
   });
 
@@ -227,7 +250,7 @@ describe('derived dashboard overview', () => {
     ];
     const eligible = completedMatch('m1', { eligible: true, completedAt: '2026-12-15T10:00:00.000Z' });
     const friendly = completedMatch('m2', { eligible: false, category: 'friendly', completedAt: '2026-12-14T10:00:00.000Z' });
-    db.matches = [eligible.match, friendly.match, { ...completedMatch('m3').match, id: 'm3', status: 'scheduled', startedAt: null, completedAt: null, games: [], winner: null, resultVersion: 0 }];
+    db.matches = [eligible.match, friendly.match, { ...completedMatch('m3').match, id: 'm3', status: 'scheduled', ratingEligibility: { eligible: false, reason: 'scheduled' }, startedAt: null, completedAt: null, games: [], winner: null, resultVersion: 0 }];
     db.matchResultVersions = [eligible.version, friendly.version];
 
     const overview = deriveDashboardOverview(db, NOW_DATE);

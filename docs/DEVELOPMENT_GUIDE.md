@@ -2,7 +2,7 @@
 
 **Applies to:** all future contributors and AI coding assistants working on Dinkr  
 **Authority:** owner-approved [PRD v2.0](./PRD.md) and [PRD v2.1 Addendum](./PRD_V2.1_ADDENDUM.md), then [Decision Log](./DECISION_LOG.md), then this guide and other architecture docs, then code/tests  
-**Baseline:** commit `904aeb5bc798ca8efdb82e7669acb8a286158bd0` (Stage 1 documents rules only; Stage 2 implements them)
+**Baseline:** commit `904aeb5bc798ca8efdb82e7669acb8a286158bd0`; Stage 1 documented the rules and Stage 2 implementation is in progress.
 
 ## 1. Read-first workflow
 
@@ -79,7 +79,7 @@ Testing requirements:
 - Golden fixtures for rating (including every worked example in `RATING_SYSTEM.md`), matchmaking weights/ties/gating, scoring presets/forfeits, event capacity/promotion windows, tournament formations/operations/snapshots, and recurring occurrences. Inject time/IDs for determinism.
 - E2E/UI checks for workflows, empty first launch, validation/error states, backup/restore safety, known-save failures/rollback, responsive widths (320/360/390/768/1024/desktop), keyboard/focus/dialogs, reduced motion, offline reload/navigation/resume, and PWA update deferral.
 - Performance sanity with long histories/large snapshots; keep local storage validation/serialization responsive and honest on quota errors.
-- Stage 1 docs-only commit changes no code/tests; do not run migrations or alter runtime merely to satisfy docs.
+- Documentation-only changes require no code/test changes; do not alter runtime merely to satisfy docs.
 
 ## 6. Storage, backup, and migration safety
 

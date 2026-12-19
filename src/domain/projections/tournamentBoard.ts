@@ -177,7 +177,7 @@ export function deriveRoundRobin(db: ClubDatabase, tournamentId: ID): RoundRobin
     const b = entrantId(reference, "slotB");
     const view: RoundRobinMatchView = {
       reference,
-      match: matchById.get(reference.matchId) ?? null,
+      match: reference.matchId === null ? null : (matchById.get(reference.matchId) ?? null),
       sideAName: a ? (entryById.get(a)?.name ?? "Unknown entry") : "Unknown slot",
       sideBName: b ? (entryById.get(b)?.name ?? "Unknown entry") : "Unknown slot",
     };
@@ -218,7 +218,7 @@ export function deriveRoundRobin(db: ClubDatabase, tournamentId: ID): RoundRobin
     storedPairs.size !== expectedPairs.size ||
     [...expectedPairs].some((pair) => !storedPairs.has(pair));
   const hasResults = references.some((reference) => {
-    const match = matchById.get(reference.matchId);
+    const match = reference.matchId === null ? null : matchById.get(reference.matchId);
     return !match || match.status !== "scheduled";
   });
 

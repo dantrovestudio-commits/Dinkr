@@ -25,10 +25,15 @@ function clubWithCourts(): ClubDatabase {
     courtIds: ['c1', 'c2'],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: null,
-    // Fast games so the browser flow stays short; explicit, never a default.
-    scoringSnapshot: { mode: 'side-out', targetScore: 1, winByTwo: false, bestOf: 3 },
+    // Approved single-game preset keeps the browser flow short.
+    scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 1 },
     status: 'active',
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -126,10 +131,9 @@ test.describe('M5.3–M5.5 Open Play match operations', () => {
     }
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // Finish Court 1 only.
+    // Finish Court 1 only (single approved game; one point was already scored).
     await page.locator('section[aria-label="Court 1"]').getByRole('button', { name: 'Resume' }).click();
-    await page.getByRole('button', { name: 'Start Game 2' }).click();
-    await page.locator('.point-btn.a').click();
+    for (let i = 0; i < 10; i += 1) await page.locator('.point-btn.a').click();
     await page.getByRole('button', { name: 'Confirm result' }).click();
     await expect(page.locator('section[aria-label="Courts and queue"]')).toBeVisible();
     await expect(page.locator('section[aria-label="Court 1"]')).not.toContainText('Live');

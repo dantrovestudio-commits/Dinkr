@@ -174,9 +174,9 @@ test.describe('M5.1 Open Play session foundation', () => {
     await setup.getByLabel('Side A player 2').selectOption('p2');
     await setup.getByLabel('Side B player 1').selectOption('p3');
     await setup.getByLabel('Side B player 2').selectOption('p4');
-    await setup.getByLabel('Target score').fill('3');
-    await setup.getByLabel('Best of').fill('3');
-    await setup.getByLabel('Win by two').selectOption('no');
+    await setup.getByLabel('Target score').fill('11');
+    await setup.getByLabel('Best of').fill('1');
+    await setup.getByLabel('Win by two').selectOption('yes');
     await setup.getByRole('button', { name: 'Start match' }).click();
     await page.locator('.point-btn.a').click();
     await expect(page.locator('.sb-score.team-a')).toHaveText('1');
@@ -208,9 +208,14 @@ test.describe('M5.1 Open Play session foundation', () => {
       courtIds: ['c1', 'c2'],
       notes: 'A long note that should wrap rather than overflow the layout on a narrow phone screen.',
       format: 'doubles',
+      targetCompletedMatches: 3,
       maxGamesPerPlayer: 6,
       scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
       status: 'active',
+      seriesId: null,
+      seriesOccurrenceKey: null,
+      seriesRevision: null,
+      seriesOverride: false,
       createdAt: NOW,
       updatedAt: NOW,
     });

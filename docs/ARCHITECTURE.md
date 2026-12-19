@@ -1,6 +1,6 @@
 # Dinkr Architecture and Implementation Guide
 
-**Baseline at documentation:** commit `904aeb5bc798ca8efdb82e7669acb8a286158bd0` (Stage 1 changes documentation only)  
+**Baseline at documentation:** commit `904aeb5bc798ca8efdb82e7669acb8a286158bd0`; the Stage 2 implementation is complete in the working tree and verified locally. GitHub Pages production verification remains pending deployment authorization.  
 **Authoritative rules:** [PRD v2.1 Addendum](./PRD_V2.1_ADDENDUM.md), [Dinkr Rules](./DINKR_RULES.md), [`DATA_MODEL.md`](./DATA_MODEL.md), [`DEVELOPMENT_GUIDE.md`](./DEVELOPMENT_GUIDE.md)
 
 ## 1. Architectural principles
@@ -18,7 +18,7 @@
 - **React 19** + TypeScript 7 + Vite 8 single-page app.
 - **PWA:** `vite-plugin-pwa` with `registerType: "prompt"` (no silent auto reload), manifest name Dinkr, standalone, portrait, warm paper/theme colors, icons in `public/`, Workbox caching generated assets; `vite.config.ts` sets GitHub Pages base `/Dinkr/`.
 - **Routing:** hand-rolled hash router (`src/hooks/useHashRoute.ts`) for GitHub Pages project-site reload/navigation without server rewrites. Routes: Dashboard, Players, Open Play, Ratings, Events, Tournaments, Settings, plus transitional `#/live` resume of valid legacy v1 live snapshots. Parameters use hash query (e.g. `#/players?player=<id>`). Unknown hash falls back to Dashboard.
-- **Storage:** browser LocalStorage single document key `dinkr.club.v2` (`ClubDatabase`, schema version 2), with safety/rescue keys. Interface boundary is `StorageLike`; legacy v1 keys are not read/written by club DB. Do not migrate to IndexedDB or another engine without instrumentation, approved migration/rollback plan, and updated docs.
+- **Storage:** browser LocalStorage single document under the historical key `dinkr.club.v2` (`ClubDatabase`, **schema version 3**), with safety/rescue keys. Schema-2 documents and selected schema-2 format-2 backups are migrated in memory and persisted once with read-back verification. Interface boundary is `StorageLike`; legacy v1 keys are not read/written by club DB. Do not migrate to IndexedDB or another engine without instrumentation, approved migration/rollback plan, and updated docs.
 - **PWA update flow:** `src/pwa/updateCoordinator.ts`, `usePwaUpdate`, `UpdatePrompt`/`UpdateBanner` ensure update activation is explicit and deferred when unsafe.
 - **Testing:** Vitest unit tests (`tests/unit`), Playwright responsive/offline E2E (`tests/e2e`), oxlint, `tsc -b`.
 - **Deployment:** static GitHub Pages workflow (`.github/workflows/deploy.yml`); no server. Do not deploy/push before the application is complete and final verification passes unless explicitly directed by the owner.
@@ -38,14 +38,17 @@ src/
     executeCommand.ts          Runs command, persists with expected-raw concurrency, publishes outcome
     commandContext.ts          Creates IDs/timestamp context for commands
   domain/
-    types.ts                   Canonical schema v2 TypeScript entities
+    types.ts                   Canonical schema v3 TypeScript entities
     defaults.ts                Empty DB/config/division/rating/scoring defaults
+    migration.ts               Pure deterministic v2 -> v3 schema migration
+    openPlaySeries.ts          Pure local-calendar recurrence calculation
     validation.ts              Whole-database + cross-record validation
     commands/                  Pure command functions by area (players/settings/openPlay/attendance/matches/events/tournaments/result)
     projections/               Pure derived views (dashboard/session/attendance/ledger/player/event/tournament boards & standings)
     scoring/sideOut.ts         Pure traditional side-out scoring reducer/validator
-    matchmaking/               Eligibility/capacity/raw metrics/dry-run proposal validation
-    tournaments/roundRobin.ts  Deterministic round-robin fixture generator
+    rating/                    dinkr-rating-v1 engine + chronological replay/supersession
+    matchmaking/               Eligibility/capacity/metrics, weighted proposal generator, dry-run validation
+    tournaments/               Round-robin fixtures + deterministic seeding/pools/bracket/Swiss/standings helpers
   storage/
     clubDb.ts                  Load/save/verify/rollback, rescue copies, format-2 backup/restore
     legacyLive.ts              Transitional legacy v1 live snapshot guard/resume
@@ -72,19 +75,18 @@ The single-document store gives transactional replacement for one key; multi-key
 
 ## 5. Current implemented baseline vs approved specification
 
-Implemented through M9.4 (committed at `904aeb5`):
+Stage 2 working-tree implementation (on top of `904aeb5`):
 
-- Foundation: v2 empty database, schema validation, backup/restore with safety copies/rollback/rescue copies, hash routing, honest empty first launch, PWA update safety, original design identity.
-- Players/divisions/settings/dashboard: CRUD, status, initial ratings/assessment ledger basics, default divisions, derived player summaries/statistics, dashboard from real records.
-- Matches/Open Play: match formats/lifecycle, pure traditional side-out engine/live snapshots/pause/resume/undo, sessions, attendance state changes, manual assignment/proposal validation, independent court board/completion, independent live snapshots.
-- Ratings infrastructure: ledger display/audit projection, classification derivation, manual initial-assessment entries; **no match-derived formula/application/replay yet**.
-- Events: event CRUD and participant registration/check-in/attendance/history basics; **no waitlist/capacity enforcement, guest records, registration windows, or two-hour promotions yet**.
-- Tournaments: draft CRUD, entries, manual seeds/venue/court/event link validation, deterministic Round Robin generation with BYEs/regeneration safeguards, manual schedule court/queue assignment with simultaneous player/court conflict validation, match result entry/versioning, standings derived with unresolved ties flagged; **only Round Robin format implemented; no Swiss/pools/eliminations/consolation/operations/snapshot restore-retention/rest timestamps yet**.
-- Matchmaking: eligibility/capacity/raw priority data and host-supplied proposal validation only; **no automatic weighted generator yet**.
-- Recurring Open Play: **not implemented yet**.
-- Scoring defaults: engine exists, but settings defaults remain null/unresolved and arbitrary target/best-of combinations are not yet restricted to owner presets; forfeits are not a distinct result type yet.
+- Foundation: schema-v3 empty database, pure v2→v3 migration, backup/restore with safety copies/rollback/rescue copies, hash routing, honest empty first launch, PWA update safety, original design identity.
+- Players/divisions/settings/dashboard: CRUD, status, initial ratings/assessment ledger, default divisions, derived player summaries/statistics, dashboard from real records.
+- Matches/Open Play: approved scoring presets, match lifecycle, pure traditional side-out engine/live snapshots/pause/resume/undo, administrative forfeit/walkover results, result corrections with preserved versions, locks, sessions, attendance state changes, weighted automatic matchmaking, independent court board/completion.
+- Ratings: `dinkr-rating-v1` formula application on eligible completed matches, parameter snapshots, append-only ledger with supersession and deterministic chronological replay, ledger/classification projections.
+- Events: CRUD with registration windows, confirmed-only capacity, monotonic waitlists, two-hour promotion offers/expiry/direct confirmation, guests, separate attendance, preserved history.
+- Recurring Open Play: series template, rolling eight-week idempotent generation, occurrence exceptions, occurrence/this-and-future/entire-series edit scopes.
+- Tournaments: draft CRUD, entries, manual seeds, deterministic Round Robin generation with BYEs/regeneration safeguards, balanced Pool Play, single/double elimination with conditional Grand Final Reset, consolation path, Swiss rounds, bracket progression, manual scheduling with rest checks/audited override, result versions/standings, snapshot pinning/retention/atomic restore; pure deterministic seeding/draw, pool sizing/snake, canonical bracket and Swiss/standings helpers; pool qualification with explicit tie resolution, championship generation, entry operations (status/exit/replace/walk-in), SC-3 ordered scheduling suggestions and a read-only bracket map. Remaining: none tracked beyond release verification.
+- Scoring defaults: concrete owner presets enforced by commands and stored records; arbitrary target/best-of combinations are rejected.
 
-These gaps are tracked per domain in the topical docs and [`DATA_MODEL.md`](./DATA_MODEL.md). Do not claim a feature is complete merely because a shell/partial UI exists.
+Remaining gaps are tracked per domain in the topical docs and [`DATA_MODEL.md`](./DATA_MODEL.md). Do not claim a feature is complete merely because a shell, partial UI, or pure helper exists.
 
 ## 6. Stage 2 implementation architecture guidance
 

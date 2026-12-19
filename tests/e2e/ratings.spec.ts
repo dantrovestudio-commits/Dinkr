@@ -19,16 +19,15 @@ function clubWithLedger(): ClubDatabase {
   addBaseline(db, 'p1', 2.5, EARLIER);
   addBaseline(db, 'p1', 3.1, NOW);
   db.ratingApplications.push({
+    ...db.ratingApplications[db.ratingApplications.length - 1],
     id: 'r1',
     matchId: null,
     playerId: 'p1',
     ratingBefore: 3.1,
     delta: 2.5 - 3.1,
     ratingAfter: 2.5,
-    parameterVersion: null,
-    formulaVersion: null,
     timestamp: NOW,
-    reversalReference: 'baseline-p1-1',
+    reversalReference: db.ratingApplications[db.ratingApplications.length - 1].id,
     kind: 'reversal',
     reason: 'Entered by mistake',
   });
@@ -52,8 +51,8 @@ test.describe('M7 Ratings module', () => {
     await expect(page.locator('main h1')).toHaveText('Ratings');
     await expect(page.getByText('No player ratings yet')).toBeVisible();
     await expect(page.getByText('No rating ledger entries')).toBeVisible();
-    await expect(page.locator('section[aria-label="Rating parameters"]')).toContainText('Not approved');
-    await expect(page.getByText(/No rating calculation in this build/i)).toBeVisible();
+    await expect(page.locator('section[aria-label="Rating parameters"]')).toContainText('dinkr-rating-v1');
+    await expect(page.getByText(/applied automatically to eligible completed matches/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /calculate|replay|edit parameters/i })).toHaveCount(0);
 
     // The module remains usable offline like every other local view.

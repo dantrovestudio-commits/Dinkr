@@ -103,10 +103,8 @@ Even if a different target score preset is configured, the owner-authorized admi
 - The scoring engine is pure/domain-level; UI must not compute serve/score transitions independently.
 - Paused/resumed, corrected, voided, and forfeit states must be visibly distinguished.
 
-## 7. Current implementation gap (Stage 1)
+## 7. Implementation status
 
-At baseline `904aeb5`:
+Implemented: owner scoring presets enforced in commands and stored records, fixed win-by-two, preserved traditional side-out engine behavior, distinct administrative forfeit/walkover result kinds with the exact 11–0 games, result corrections that preserve every version, and a scoring snapshot stored with every match.
 
-- A pure traditional side-out engine and live snapshot persistence exist and cover singles/doubles service transitions, undo, pause, win-by-two, and best-of progression.
-- However Settings scoring defaults are still represented as unresolved/nil (`targetScore`, `winByTwo`, `bestOf` null), and the engine accepts general target/best-of configuration.
-- Stage 2 must apply the owner defaults/presets, remove unresolved-gate messaging, enforce fixed win-by-two and approved presets, ensure rally scoring is absent, add distinct forfeit/administrative result handling, and add golden tests for the preset limits and new UI flows. Until then, the rules above are authoritative but not fully implemented.
+Remaining gap: the host UI surfaces the core scoring and completion flows, but forfeit/correction entry is not yet exposed in every module; E2E coverage of those flows is pending.

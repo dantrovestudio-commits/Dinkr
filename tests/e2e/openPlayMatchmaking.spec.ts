@@ -35,9 +35,14 @@ function clubWithMatchmakingData(): ClubDatabase {
     courtIds: ['c1', 'c2'],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: 2,
     scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
     status: 'active',
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -81,7 +86,7 @@ function withStandaloneLiveMatch(db: ClubDatabase): ClubDatabase {
   const ctx: CommandContext = { now: NOW, createId: () => `live-${++counter}` };
   const created = createMatch(
     db,
-    { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 } },
+    { format: 'singles', sideA: ['p1'], sideB: ['p2'], scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 1 } },
     ctx,
   );
   if (!created.ok) throw new Error(created.issues.map((issue) => issue.message).join('; '));
@@ -91,15 +96,14 @@ function withStandaloneLiveMatch(db: ClubDatabase): ClubDatabase {
 }
 
 test.describe('M6.4 matchmaking readiness UI', () => {
-  test('shows the eligible pool, capacity and raw metrics without a generator', async ({ page }) => {
+  test('shows the eligible pool, capacity and raw metrics while generation lives in its own card', async ({ page }) => {
     await seed(page, clubWithMatchmakingData());
     await page.goto('./#/open-play?session=s1');
 
     const card = page.locator('section[aria-label="Matchmaking readiness"]');
     await expect(card).toBeVisible();
-    await expect(card).toContainText('Automatic matchmaking blocked');
-    await expect(card).toContainText('§18.2');
-    await expect(card).toContainText('No pairing is generated');
+    await expect(card).toContainText('Generator available');
+    await expect(card).toContainText('exact top-score ties');
 
     await expect(card.locator('.stat-box').filter({ hasText: 'Available players' }).locator('b')).toHaveText('4');
     await expect(card.locator('.stat-box').filter({ hasText: 'Free courts' }).locator('b')).toHaveText('2');
@@ -112,12 +116,13 @@ test.describe('M6.4 matchmaking readiness UI', () => {
     await expect(card).toContainText('Max games reached');
     await expect(card).toContainText('Sitting out');
     await expect(card).toContainText('Departed');
-    await expect(card).toContainText('Consecutive sit-outs');
-    await expect(card).toContainText('Waiting-time ranking');
+    await expect(card).toContainText('Not yet computable');
 
-    // No decorative or blocked generator controls.
-    await expect(card.getByRole('button', { name: /generate|reroll/i })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /generate|reroll/i })).toHaveCount(0);
+    // The readiness card stays read-only; generation is a separate explicit action.
+    await expect(card.getByRole('button', { name: /generate|reroll|suggest/i })).toHaveCount(0);
+    const actions = page.locator('section[aria-label="Matchmaking actions"]');
+    await expect(actions.getByRole('button', { name: 'Suggest next match' })).toBeVisible();
+    await expect(actions.getByRole('button', { name: 'Regenerate queue' })).toBeVisible();
   });
 
   test('shows the club-wide in-progress reason for a standalone live match', async ({ page }) => {
@@ -137,6 +142,7 @@ test.describe('M6.4 matchmaking readiness UI', () => {
       const card = page.locator('section[aria-label="Matchmaking readiness"]');
       await expect(card).toBeVisible();
       await expect(card).toContainText('Readiness data');
+      await expect(page.locator('section[aria-label="Matchmaking actions"]')).toBeVisible();
       const metrics = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,

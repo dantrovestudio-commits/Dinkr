@@ -40,10 +40,14 @@ export default function MatchmakingReadinessCard({
           <div className="eyebrow">Matchmaking</div>
           <h3 className="display card-title">Readiness data</h3>
         </div>
-        <span className="chip"><ShieldAlert size={12} /> Automatic matchmaking blocked</span>
+        <span className="chip"><ShieldAlert size={12} /> Generator available</span>
       </div>
 
       <div className="rule-note" style={{ marginTop: 12 }}>{MATCHMAKING_POLICY_NOTE}</div>
+      <p className="muted module-note">
+        Generation runs from the “Generate the next match” card, which never invents a tiebreak: exact top-score ties
+        require an explicit host choice. This card only reports the eligible pool and raw metrics.
+      </p>
 
       <div className="stat-grid">
         <div className="stat-box"><b>{pool.availablePlayers.length}</b><span>Available players</span></div>

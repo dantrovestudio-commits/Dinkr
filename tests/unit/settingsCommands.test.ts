@@ -8,8 +8,10 @@ import {
   setDivisionActive,
   setDivisionOrder,
   setVenueActive,
+  updateClubDefaults,
   updateClubDetails,
   updateCourt,
+  updateRatingParameters,
   updateVenue,
 } from '../../src/domain/commands/settings';
 import type { CommandContext, CommandResult } from '../../src/domain/commands/result';
@@ -223,5 +225,108 @@ describe('settings commands (M1)', () => {
     addDivision(base, { name: 'Competitive' }, ctx());
     addVenue(base, { name: 'Riverside', address: '', notes: '' }, ctx());
     expect(JSON.stringify(base)).toBe(rawBefore);
+  });
+});
+
+describe('rating parameter editing (PRD 9.2, 9.9, 12)', () => {
+  it('persists validated parameter values without touching match or ledger history', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const parameters = {
+      ...db.settings.ratingParameters,
+      kFactor: 0.08,
+      maximumRating: 5.5,
+    };
+    const result = ok(updateRatingParameters(db, parameters, ctx()));
+    expect(result.db.settings.ratingParameters).toMatchObject({ kFactor: 0.08, maximumRating: 5.5 });
+    expect(result.db.settings.ratingParameters.parameterVersion).toBe(
+      db.settings.ratingParameters.parameterVersion,
+    );
+    expect(result.db.matches).toEqual(db.matches);
+    expect(result.db.ratingApplications).toEqual(db.ratingApplications);
+    expect(result.db.activityLog.at(-1)?.action).toBe('rating-parameters.update');
+    expect(validateClubDatabase(result.db)).toEqual([]);
+    // The input database is unchanged.
+    expect(db.settings.ratingParameters.kFactor).toBe(0.06);
+  });
+
+  it('keeps the flat settings mirrors in sync so the database stays valid', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const result = ok(
+      updateRatingParameters(
+        db,
+        { ...db.settings.ratingParameters, startingRating: 3, minimumRating: 2.25 },
+        ctx(),
+      ),
+    );
+    expect(result.db.settings.defaultStartingRating).toBe(3);
+    expect(result.db.settings.minimumRating).toBe(2.25);
+    expect(validateClubDatabase(result.db)).toEqual([]);
+  });
+
+  it('rejects invalid parameters and reports the reason', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const invalid = { ...db.settings.ratingParameters, expectedOutcomeDivisor: 0 };
+    const result = updateRatingParameters(db, invalid, ctx());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.issues[0].message).toContain('divisor');
+  });
+
+  it('returns unchanged when the values are identical', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const result = ok(updateRatingParameters(db, { ...db.settings.ratingParameters }, ctx()));
+    expect(result.db).toBe(db);
+  });
+});
+
+describe('club defaults editing (PRD 12)', () => {
+  it('persists an approved scoring preset and Open Play defaults', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const result = ok(
+      updateClubDefaults(
+        db,
+        {
+          scoringDefaults: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 5 },
+          openPlayDefaults: { format: 'singles', targetCompletedMatches: 5, maxGamesPerPlayer: null },
+        },
+        ctx(),
+      ),
+    );
+    expect(result.db.settings.scoringDefaults).toMatchObject({ targetScore: 11, bestOf: 5 });
+    expect(result.db.settings.openPlayDefaults).toMatchObject({
+      format: 'singles',
+      targetCompletedMatches: 5,
+      maxGamesPerPlayer: null,
+    });
+    expect(result.db.activityLog.at(-1)?.action).toBe('club-defaults.update');
+    expect(validateClubDatabase(result.db)).toEqual([]);
+  });
+
+  it('rejects an unapproved scoring combination and invalid limits', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const base = {
+      scoringDefaults: { ...db.settings.scoringDefaults },
+      openPlayDefaults: { ...db.settings.openPlayDefaults },
+    };
+    expect(
+      updateClubDefaults(db, { ...base, scoringDefaults: { ...base.scoringDefaults, targetScore: 12 } }, ctx()).ok,
+    ).toBe(false);
+    expect(
+      updateClubDefaults(db, { ...base, openPlayDefaults: { ...base.openPlayDefaults, targetCompletedMatches: 0 } }, ctx()).ok,
+    ).toBe(false);
+    expect(
+      updateClubDefaults(db, { ...base, openPlayDefaults: { ...base.openPlayDefaults, maxGamesPerPlayer: 0 } }, ctx()).ok,
+    ).toBe(false);
+  });
+
+  it('is a no-op when nothing changed', () => {
+    const db = createEmptyClubDatabase(NOW);
+    const result = ok(
+      updateClubDefaults(
+        db,
+        { scoringDefaults: { ...db.settings.scoringDefaults }, openPlayDefaults: { ...db.settings.openPlayDefaults } },
+        ctx(),
+      ),
+    );
+    expect(result.db).toBe(db);
   });
 });

@@ -133,10 +133,8 @@ Each occurrence is a fully independent session record with its own attendance, m
 
 All scope edits/cancellations are atomic, validated, timestamped, and audited. Do not represent cancelled occurrences as deleted history.
 
-## 8. Current implementation gap (Stage 1)
+## 8. Implementation status
 
-At baseline `904aeb5`:
+Implemented: one-time session CRUD/status, attendance transitions, manual assignment, the owner-weighted automatic matchmaking generator, waiting-interval reset semantics, approved scoring defaults, recurring-series templates, rolling eight-week idempotent generation, cancellation exceptions, scoped occurrence/this-and-future/entire-series edits, and independent occurrences.
 
-- Implemented: one-time Open Play session CRUD/status, attendance states/transitions, late/confirm/sit-out/departure/removal, manual proposal validation/capacity/raw metrics, match assignment/lifecycle, court board, independent live snapshots, manual queue edits/regeneration safeguards.
-- Not yet implemented: approved weighted automatic matchmaking and waiting-time reset model, default target/soft-max semantics, scoring defaults enforcement, recurring series schema/generation/edit scopes/cancellations, and immediate rest/soft-max gating.
-- Current UI still exposes unresolved matchmaking/scoring gate language; Stage 2 must replace it with implemented approved rules. Until then recurring Open Play must be shown unavailable, not as a working shell.
+Remaining gap: the host UI for creating/editing recurring series and for selecting among exact matchmaking ties is incomplete, and E2E coverage of the new flows is pending.

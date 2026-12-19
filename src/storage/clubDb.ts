@@ -1,4 +1,5 @@
 import { createEmptyClubDatabase } from "../domain/defaults";
+import { migrateIfNeeded } from "../domain/migration";
 import { CLUB_SCHEMA_VERSION, type ClubDatabase } from "../domain/types";
 import { validateClubDatabase, type ValidationIssue } from "../domain/validation";
 
@@ -265,6 +266,26 @@ export function loadClubState(storageArg?: StorageLike, now: string = new Date()
     if (typeof version === "number" && Number.isInteger(version) && version > CLUB_SCHEMA_VERSION) {
       return { status: "unsupported", schemaVersion: version, raw: current.raw };
     }
+    if (version === 2) {
+      // Versioned migration on a validated in-memory copy, then one verified write.
+      const migrated = migrateIfNeeded(parsed);
+      if (!migrated.ok) {
+        return corruptState(
+          storage,
+          current.raw,
+          migrated.issues.map((issue) => (issue.path ? `${issue.path}: ${issue.message}` : issue.message)),
+        );
+      }
+      const saved = writeClubDatabase(migrated.db, storage, { expectedRaw: current.raw });
+      if (saved.ok) return { status: "ok", db: migrated.db, source: "stored", persisted: true };
+      return {
+        status: "ok",
+        db: migrated.db,
+        source: "stored",
+        persisted: false,
+        warning: `The club database was read and migrated in memory, but the migrated document could not be saved yet. The stored data is unchanged. ${saved.error}`,
+      };
+    }
   }
 
   const issues = isValidatedDocument(parsed);
@@ -400,7 +421,7 @@ export interface ClubBackupV2 {
 }
 
 export type ClubBackupCheck =
-  | { ok: true; backup: ClubBackupV2 }
+  | { ok: true; backup: ClubBackupV2; migratedFrom?: number }
   | { ok: false; error: string; legacyFormat?: boolean };
 
 function validateBackupObject(parsed: unknown): ClubBackupCheck {
@@ -420,18 +441,33 @@ function validateBackupObject(parsed: unknown): ClubBackupCheck {
       error: `Backup format version ${String(obj.format)} isn't supported by this version of Dinkr. Nothing was changed.`,
     };
   }
-  if (obj.schemaVersion !== CLUB_SCHEMA_VERSION) {
-    const version = typeof obj.schemaVersion === "number" ? obj.schemaVersion : String(obj.schemaVersion);
-    return {
-      ok: false,
-      error: `This backup uses database schema version ${version}; this app reads schema version ${CLUB_SCHEMA_VERSION}. Nothing was changed.`,
-    };
-  }
   if (typeof obj.exportedAt !== "string" || Number.isNaN(Date.parse(obj.exportedAt))) {
     return { ok: false, error: "The backup envelope is missing a valid export timestamp. Nothing was changed." };
   }
   if (typeof obj.payload !== "object" || obj.payload === null || Array.isArray(obj.payload)) {
     return { ok: false, error: "The backup file is missing its club database payload. Nothing was changed." };
+  }
+  if (obj.schemaVersion !== CLUB_SCHEMA_VERSION) {
+    if (obj.schemaVersion === 2) {
+      // Explicitly selected older backup: migrate the in-memory copy only.
+      const migrated = migrateIfNeeded(obj.payload);
+      if (!migrated.ok) {
+        return {
+          ok: false,
+          error: `The schema-2 club database inside this backup cannot be migrated safely, so nothing was changed. ${describeIssues(migrated.issues)}`,
+        };
+      }
+      return {
+        ok: true,
+        migratedFrom: 2,
+        backup: { ...(obj as unknown as ClubBackupV2), schemaVersion: CLUB_SCHEMA_VERSION, payload: migrated.db },
+      };
+    }
+    const version = typeof obj.schemaVersion === "number" ? obj.schemaVersion : String(obj.schemaVersion);
+    return {
+      ok: false,
+      error: `This backup uses database schema version ${version}; this app reads schema version ${CLUB_SCHEMA_VERSION}. Nothing was changed.`,
+    };
   }
   const issues = validateClubDatabase(obj.payload, { verifyHistoryContinuity: true });
   if (issues.length > 0) {

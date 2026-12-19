@@ -20,7 +20,7 @@ import { addBaseline, addMatch, addMatchApplication, addPlayer, freshDb } from '
 
 const NOW = '2026-12-17T10:00:00.000Z';
 const EARLIER = '2026-12-16T09:00:00.000Z';
-const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 };
+const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
 let counter: number;
 
 beforeEach(() => {
@@ -48,9 +48,14 @@ function addSession(db: ClubDatabase, id: string, status: OpenPlaySession['statu
     courtIds: [],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: null,
     scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
     status,
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -299,3 +304,4 @@ describe('attendance commands (M5.2.1)', () => {
     }
   });
 });
+

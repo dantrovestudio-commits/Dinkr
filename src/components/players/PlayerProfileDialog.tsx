@@ -93,7 +93,7 @@ export default function PlayerProfileDialog({
     <Dialog open onClose={onClose} eyebrow="Player profile" title={player.fullName}>
       <div className="spread" style={{ marginTop: 4 }}>
         <div style={{ display: "flex", gap: 12, alignItems: "center", minWidth: 0 }}>
-          <Avatar name={player.fullName} size="lg" />
+          <Avatar name={player.fullName} size="lg" src={player.avatarUrl || null} />
           <div style={{ minWidth: 0 }}>
             <div className="muted" style={{ fontSize: 13 }}>
               {[player.phone, player.email].filter(Boolean).join(" · ") || "No contact details stored"}

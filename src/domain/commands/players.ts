@@ -29,6 +29,8 @@ export interface PlayerDetailsInput {
   phone: string;
   email: string;
   notes: string;
+  /** Optional profile image URL. Empty means initials are shown. */
+  avatarUrl?: string;
 }
 
 export interface RegisterPlayerInput extends PlayerDetailsInput {
@@ -48,7 +50,42 @@ function validateDetails(
   } else if (!division.active && input.divisionId !== currentDivisionId) {
     issues.push(commandIssue("divisionId", "Choose an active division for a new assignment."));
   }
+  const avatarUrl = (input.avatarUrl ?? "").trim();
+  if (avatarUrl && !/^(https?:\/\/|data:image\/)/i.test(avatarUrl)) {
+    issues.push(commandIssue("avatarUrl", "Avatar must be an http(s) image URL, a data image, or empty."));
+  }
   return issues;
+}
+
+/** v3 ledger metadata shared by every non-match baseline row. */
+function baselineLedgerFields(db: ClubDatabase): Pick<
+  RatingApplication,
+  | "matchCategory"
+  | "calculationParameters"
+  | "parameterVersion"
+  | "formulaVersion"
+  | "sourceResultVersion"
+  | "supersededBy"
+  | "supersededAt"
+  | "supersededReason"
+  | "administrator"
+  | "replacesApplicationId"
+  | "replayBatchId"
+> {
+  const parameters = { ...db.settings.ratingParameters };
+  return {
+    matchCategory: null,
+    calculationParameters: parameters,
+    parameterVersion: parameters.parameterVersion,
+    formulaVersion: parameters.formulaVersion,
+    sourceResultVersion: null,
+    supersededBy: null,
+    supersededAt: null,
+    supersededReason: null,
+    administrator: null,
+    replacesApplicationId: null,
+    replayBatchId: null,
+  };
 }
 
 function validateRating(db: ClubDatabase, rating: number): ReturnType<typeof commandIssue>[] {
@@ -79,7 +116,7 @@ export function registerPlayer(
   const player: Player = {
     id: ctx.createId(),
     fullName: input.fullName.trim(),
-    avatarUrl: "",
+    avatarUrl: (input.avatarUrl ?? "").trim(),
     phone: input.phone.trim(),
     email: input.email.trim(),
     status: "active",
@@ -98,8 +135,7 @@ export function registerPlayer(
     ratingBefore: rating,
     delta: 0,
     ratingAfter: rating,
-    parameterVersion: null,
-    formulaVersion: null,
+    ...baselineLedgerFields(db),
     timestamp: ctx.now,
     reversalReference: null,
     kind: "initial-assessment",
@@ -136,18 +172,20 @@ export function updatePlayer(
   const phone = input.phone.trim();
   const email = input.email.trim();
   const notes = input.notes.trim();
+  const avatarUrl = (input.avatarUrl ?? existing.avatarUrl).trim();
   if (
     fullName === existing.fullName &&
     input.divisionId === existing.divisionId &&
     phone === existing.phone &&
     email === existing.email &&
-    notes === existing.notes
+    notes === existing.notes &&
+    avatarUrl === existing.avatarUrl
   ) {
     return unchanged(db, undefined);
   }
   const players = db.players.map((player) =>
     player.id === existing.id
-      ? { ...player, fullName, divisionId: input.divisionId, phone, email, notes, updatedAt: ctx.now }
+      ? { ...player, fullName, divisionId: input.divisionId, phone, email, notes, avatarUrl, updatedAt: ctx.now }
       : player,
   );
   return commit({ ...db, players }, undefined, [
@@ -205,8 +243,7 @@ export function reassessPlayerRating(
     ratingBefore: rating,
     delta: 0,
     ratingAfter: rating,
-    parameterVersion: null,
-    formulaVersion: null,
+    ...baselineLedgerFields(db),
     timestamp: ctx.now,
     reversalReference: null,
     kind: "initial-assessment",
@@ -276,8 +313,7 @@ export function reverseInitialAssessment(
     ratingBefore: target.ratingAfter,
     delta: previous.ratingAfter - target.ratingAfter,
     ratingAfter: previous.ratingAfter,
-    parameterVersion: null,
-    formulaVersion: null,
+    ...baselineLedgerFields(db),
     timestamp: ctx.now,
     reversalReference: target.id,
     kind: "reversal",

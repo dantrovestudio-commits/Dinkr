@@ -6,6 +6,7 @@ import {
   ChevronRight,
   MapPin,
   Play,
+  Plus,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -22,6 +23,7 @@ import type { ClubDatabase } from "../domain/types";
 import type { ModuleRoute, RouteParams } from "../hooks/useHashRoute";
 import MatchesCard from "./matches/MatchesCard";
 import MatchHost from "./matches/MatchHost";
+import MatchSetupDialog from "./matches/MatchSetupDialog";
 import { Avatar } from "./ui";
 
 /**
@@ -42,6 +44,18 @@ function formatTimestamp(iso: string | null): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function formatDayTime(date: string, startTime: string): string {
+  const parsed = new Date(`${date}T${startTime}`);
+  if (Number.isNaN(parsed.getTime())) return date;
+  return parsed.toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function EmptyBlock({ icon, title, text }: { icon: ReactNode; title: string; text: string }) {
@@ -82,6 +96,7 @@ export default function Dashboard({
     return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   });
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [matchSetupOpen, setMatchSetupOpen] = useState(false);
 
   if (activeMatchId) {
     return (
@@ -97,6 +112,9 @@ export default function Dashboard({
   const clubName = dashboard.clubName.trim();
   const rating = overview.ratingOverview;
   const assessedPlayers = overview.registeredPlayers - unassessedPlayers.length;
+  const venueName = (venueId: string | null) => (venueId ? db.venues.find((venue) => venue.id === venueId)?.name ?? null : null);
+  const nextSession = overview.sessions[0] ?? null;
+  const nextEvent = overview.upcomingEventList[0] ?? null;
 
   const isEmptyClub =
     overview.registeredPlayers === 0 &&
@@ -294,6 +312,47 @@ export default function Dashboard({
         </div>
       </div>
 
+      {(nextSession || nextEvent) && (
+        <section className="nextup" aria-label="Next up">
+          {nextSession && (
+            <button
+              type="button"
+              className="nextup-card"
+              onClick={() => navigate("open-play", { session: nextSession.id })}
+            >
+              <span className="nu-ico lime"><Play size={17} /></span>
+              <span className="nu-main">
+                <span className="eyebrow">Open Play · {nextSession.status}</span>
+                <b>{nextSession.name}</b>
+                <span className="muted">
+                  {formatDayTime(nextSession.date, nextSession.startTime)} · {venueName(nextSession.venueId) ?? "No venue"}
+                </span>
+              </span>
+              <ArrowRight size={16} aria-hidden />
+            </button>
+          )}
+          {nextEvent && (
+            <button
+              type="button"
+              className="nextup-card"
+              onClick={() => navigate("events", { event: nextEvent.id })}
+            >
+              <span className="nu-ico" style={{ background: "#ffe4da", color: "#e64f2e" }}>
+                <CalendarDays size={17} />
+              </span>
+              <span className="nu-main">
+                <span className="eyebrow">Event · {nextEvent.status}</span>
+                <b>{nextEvent.name}</b>
+                <span className="muted">
+                  {formatDayTime(nextEvent.date, nextEvent.startTime)} · {venueName(nextEvent.venueId) ?? "No venue"}
+                </span>
+              </span>
+              <ArrowRight size={16} aria-hidden />
+            </button>
+          )}
+        </section>
+      )}
+
       {/* ——— Club detail grid ——— */}
       <div className="dash-grid">
         <div className="dash-col">
@@ -389,7 +448,7 @@ export default function Dashboard({
                   onClick={() => navigate("players", { player: row.player.id })}
                   aria-label={`Open profile for ${row.player.fullName}`}
                 >
-                  <Avatar name={row.player.fullName} size="md" />
+                  <Avatar name={row.player.fullName} size="md" src={row.player.avatarUrl || null} />
                   <span className="list-main">
                     <b>{row.player.fullName}</b>
                     <span className="muted">
@@ -407,6 +466,28 @@ export default function Dashboard({
         </div>
 
         <div className="dash-col">
+          <section className="card card-pad" aria-label="Quick actions">
+            <div className="eyebrow">Quick actions</div>
+            <h3 className="display card-title">Keep the club moving</h3>
+            <div className="filter-row" style={{ padding: 0, margin: "12px 0 0" }}>
+              <button type="button" className="btn btn-primary sm" onClick={() => navigate("players")}>
+                <Users size={14} /> Add player
+              </button>
+              <button type="button" className="btn btn-ghost sm" onClick={() => navigate("open-play")}>
+                <Play size={14} /> Start Open Play
+              </button>
+              <button type="button" className="btn btn-ghost sm" onClick={() => navigate("events")}>
+                <CalendarDays size={14} /> Create event
+              </button>
+              <button type="button" className="btn btn-ghost sm" onClick={() => navigate("tournaments")}>
+                <Swords size={14} /> Create tournament
+              </button>
+              <button type="button" className="btn btn-ghost sm" onClick={() => setMatchSetupOpen(true)}>
+                <Plus size={14} /> Record result
+              </button>
+            </div>
+          </section>
+
           <section className="card" aria-label="Recent club activity">
             <div className="card-head spread">
               <div style={{ minWidth: 0 }}>
@@ -448,22 +529,6 @@ export default function Dashboard({
               })
             )}
           </section>
-
-          <section className="card card-pad" aria-label="Quick actions">
-            <div className="eyebrow">Quick actions</div>
-            <h3 className="display card-title">Keep the club moving</h3>
-            <div className="list-stack" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" onClick={() => navigate("players")}>
-                <Users size={15} /> Register or manage players
-              </button>
-              <button className="btn btn-ghost" onClick={() => navigate("settings")}>
-                <Settings size={15} /> Divisions &amp; facilities
-              </button>
-              <button className="btn btn-ghost" onClick={() => navigate("settings")}>
-                <ShieldCheck size={15} /> Backup &amp; restore
-              </button>
-            </div>
-          </section>
         </div>
       </div>
 
@@ -484,9 +549,21 @@ export default function Dashboard({
       </div>
 
       <p className="rule-note" style={{ marginTop: 18 }}>
-        <b>Not implemented yet:</b> match scoring, Open Play sessions, events and tournaments. Their modules stay honest
-        and empty until those phases are authorized, and this dashboard shows no simulated activity for them.
+        <b>Data local-first.</b> Every figure on this page is derived from the club database on this device. Nothing is
+        pre-filled, estimated, or simulated.
       </p>
+
+      {matchSetupOpen && (
+        <MatchSetupDialog
+          db={db}
+          runCommand={runCommand}
+          onClose={() => setMatchSetupOpen(false)}
+          onOpenMatch={(matchId) => {
+            setMatchSetupOpen(false);
+            setActiveMatchId(matchId);
+          }}
+        />
+      )}
     </div>
   );
 }

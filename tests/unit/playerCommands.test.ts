@@ -63,8 +63,8 @@ describe('player commands (M2)', () => {
       ratingAfter: 2.5,
       delta: 0,
       reversalReference: null,
-      parameterVersion: null,
-      formulaVersion: null,
+      parameterVersion: 'dinkr-rating-v1',
+      formulaVersion: 'dinkr-rating-v1',
     });
     expect(result.db.matches).toEqual([]);
     expect(result.db.matchResultVersions).toEqual([]);
@@ -278,5 +278,21 @@ describe('player commands (M2)', () => {
       delta: 0,
       ratingAfter: 3.1,
     });
+  });
+
+  it('stores and validates the optional avatar URL', () => {
+    const created = ok(
+      registerPlayer(freshDb(), input({ avatarUrl: 'https://example.com/me.png' }), ctx()),
+    );
+    expect(created.db.players[0].avatarUrl).toBe('https://example.com/me.png');
+    expect(registerPlayer(freshDb(), input({ avatarUrl: 'javascript:alert(1)' }), ctx()).ok).toBe(false);
+    const updated = ok(
+      updatePlayer(
+        created.db,
+        { playerId: created.value, fullName: created.db.players[0].fullName, divisionId: created.db.players[0].divisionId, phone: '', email: '', notes: '', avatarUrl: '' },
+        ctx(),
+      ),
+    );
+    expect(updated.db.players[0].avatarUrl).toBe('');
   });
 });

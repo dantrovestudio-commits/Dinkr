@@ -14,7 +14,7 @@ Dinkr v1 supports tournaments with:
 5. Double Elimination
 6. Consolation bracket
 
-Generation must use stable entrant/team/player IDs, be reproducible from saved tournament configuration, and respect the exact rules below. The baseline application currently implements only Round Robin generation/results/standings and manual scheduling; all other formats are Stage 2 work and must show honest unavailable states until implemented, never fake shells.
+Generation must use stable entrant/team/player IDs, be reproducible from saved tournament configuration, and respect the exact rules below. The application implements Round Robin, Pool Play with qualification to a championship stage, single-elimination and double-elimination generation/progression, the optional consolation path and Swiss round generation in the domain layer, with host UI for each; remaining work is E2E coverage, not a fake shell.
 
 ### Tournament setup fields
 
@@ -249,7 +249,7 @@ Within-a-tier ordering is deterministic/transparent; stable ID only breaks displ
 
 ### Manual assignment
 
-The host can manually assign/change courts, order, and scheduled start times for unstarted matches. The current baseline supports court + queue position for scheduled tournament matches and simultaneous player/court conflict checks; it does not yet enforce the 15-minute/completed-match rest rules, scheduled start timestamps, or emergency override audit (Stage 2 gap).
+The host can manually assign/change courts, order, and scheduled start times for unstarted matches. Tournament scheduling validates both default rest rules when a scheduled start time is provided (15-minute gap and at least one intervening completed match) and accepts them only through an audited emergency override with reason, actor and timestamp; simultaneous player/court conflicts remain hard validation errors. Deterministic SC-3 ordered suggestions are shown to the host, who remains free to schedule manually.
 
 ## 12. Snapshots and retention (§18.11)
 
@@ -293,10 +293,8 @@ Automatic pruning may delete a snapshot only if it is older than 180 days AND no
 
 Restore cannot reference missing players/venues/etc; validation fails with no state change if prerequisites are gone. Completed tournament records remain accessible after completion.
 
-## 13. Current implementation gap (Stage 1)
+## 13. Implementation status
 
-At baseline `904aeb5`:
+Implemented: draft CRUD, entries, manual seeds, deterministic Round Robin generation/regeneration safeguards, Pool Play generation with balanced pools, manual court/queue scheduling with simultaneous player/court conflict checks, rest-aware scheduling with audited emergency override, entry exit resolution (withdrawal/no-show/disqualification resolves unplayed matches as administrative forfeits, snapshots first, preserves completed results), result versions and standings with unresolved ties flagged, regeneration snapshots with the expanded payload, deterministic seeding order/draw (`mulberry32-v1`), single-elimination bracket generation and progression, double elimination with the mandatory conditional Grand Final Reset, the optional consolation path for host-selected eliminated entries, Swiss round generation with explicit byes and SW-2 ranking, bracket-node materialization from winner-of/loser-of sources, snapshot pinning/retention/atomic restore, downstream host-review flags on corrections/voids, pool qualification with explicit host tie resolution, championship-stage generation, entry operations and walk-ins, roster locking, SC-3 ordered scheduling suggestions, and a read-only bracket map. Covered by unit tests (`tests/unit/tournamentFormats.test.ts`, `tournamentCommands.test.ts`, `tournamentStages.test.ts`, `tournamentBracket.test.ts`, `tournamentQualification.test.ts`, `tournamentSchedulingPriority.test.ts`).
 
-- Implemented: tournament Draft/CRUD setup, singles/fixed-doubles entries, manual seeds, venue/court/event-link validation, deterministic Round Robin generation with BYEs and pre-replacement snapshots, result entry/versioning, standings with unresolved ties flagged, manual court/queue scheduling with simultaneous player/court conflict checks.
-- Not yet implemented: owner scoring defaults enforcement; seeding by rating/match count/deterministic draw; pool play generation/sizing/snake/qualification; single elimination; double elimination/Grand Final Reset; consolation; Swiss; full tournament operations (late/no-show/forfeit/withdraw/replacement/walk-in/disqualification); rest/start-time enforcement and audited overrides; snapshot inspection/restore/retention/pinning; upstream correction dependent-match review UI; display/UX for unavailable formats.
-- The application must show honest unavailable/configuration-required states for unimplemented rules and must not represent them as complete before Stage 2.
+Not yet verified: GitHub Pages production deployment verification. The application must not represent that as complete.

@@ -3,12 +3,12 @@ import { createCommandContext } from "../../app/commandContext";
 import type { RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
 import {
-  allowedEventParticipantTransitions,
-  setEventParticipantStatus,
+  allowedEventAttendanceTransitions,
+  setEventAttendance,
 } from "../../domain/commands/events";
-import type { ClubDatabase, EventParticipantStatus } from "../../domain/types";
+import type { ClubDatabase, EventAttendanceStatus } from "../../domain/types";
 import Dialog from "../Dialog";
-import { EVENT_PARTICIPANT_LABEL } from "./eventFormat";
+import { EVENT_ATTENDANCE_LABEL, EVENT_REGISTRATION_LABEL, formatTimestamp } from "./eventFormat";
 
 function Issues({ issues }: { issues: CommandIssue[] }) {
   if (issues.length === 0) return null;
@@ -34,27 +34,32 @@ export default function EventAttendanceDialog({
 }) {
   const participant = db.eventParticipants.find((candidate) => candidate.id === participantId) ?? null;
   const event = participant ? db.events.find((candidate) => candidate.id === participant.eventId) ?? null : null;
-  const player = participant ? db.players.find((candidate) => candidate.id === participant.playerId) ?? null : null;
+  const player = participant?.playerId
+    ? db.players.find((candidate) => candidate.id === participant.playerId) ?? null
+    : null;
+  const guest = participant?.guestId
+    ? db.guests.find((candidate) => candidate.id === participant.guestId) ?? null
+    : null;
 
-  const [target, setTarget] = useState<EventParticipantStatus | "">("");
+  const [target, setTarget] = useState<EventAttendanceStatus | "">("");
   const [reason, setReason] = useState("");
   const [issues, setIssues] = useState<CommandIssue[]>([]);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   if (!participant || !event) return null;
-  const allowed = allowedEventParticipantTransitions(participant.status);
-  const playerName = player?.fullName ?? `Unknown player ${participant.playerId}`;
+  const allowed = allowedEventAttendanceTransitions(participant.attendanceStatus);
+  const displayName = player?.fullName ?? guest?.displayName ?? "Unknown participant";
 
   const submit = (formEvent: FormEvent) => {
     formEvent.preventDefault();
     if (target === "") {
-      setIssues([{ path: "status", message: "Choose the new attendance state." }]);
+      setIssues([{ path: "attendanceStatus", message: "Choose the new attendance state." }]);
       return;
     }
     const outcome = runCommand((current) =>
-      setEventParticipantStatus(
+      setEventAttendance(
         current,
-        { participantId, status: target, reason: reason.trim() || undefined },
+        { participantId, attendanceStatus: target, reason: reason.trim() || undefined },
         createCommandContext(),
       ),
     );
@@ -72,24 +77,20 @@ export default function EventAttendanceDialog({
   };
 
   return (
-    <Dialog open onClose={onClose} eyebrow="Attendance" title={`Update ${playerName}`} initialFocusRef={cancelRef}>
+    <Dialog open onClose={onClose} eyebrow="Attendance" title={`Update ${displayName}`} initialFocusRef={cancelRef}>
       <form onSubmit={submit} noValidate>
         <dl className="kv-list">
           <div><dt>Event</dt><dd>{event.name}</dd></div>
-          <div><dt>Current state</dt><dd>{EVENT_PARTICIPANT_LABEL[participant.status]}</dd></div>
-          <div><dt>Registered</dt><dd>{new Date(participant.registeredAt).toLocaleString()}</dd></div>
+          <div><dt>Registration</dt><dd>{EVENT_REGISTRATION_LABEL[participant.registrationStatus]}</dd></div>
+          <div><dt>Current attendance</dt><dd>{EVENT_ATTENDANCE_LABEL[participant.attendanceStatus]}</dd></div>
+          <div><dt>Registered</dt><dd>{formatTimestamp(participant.registeredAt)}</dd></div>
           {participant.checkedInAt && (
-            <div><dt>Checked in</dt><dd>{new Date(participant.checkedInAt).toLocaleString()}</dd></div>
+            <div><dt>Checked in</dt><dd>{formatTimestamp(participant.checkedInAt)}</dd></div>
           )}
         </dl>
 
         {allowed.length === 0 ? (
-          <p className="dialog-text">
-            No attendance changes are available for this participant.
-            {participant.status === "waitlisted"
-              ? " Waitlist policy is blocked until PRD §18.4 is approved."
-              : ""}
-          </p>
+          <p className="dialog-text">No attendance changes are available for this participant.</p>
         ) : (
           <fieldset className="field" style={{ border: 0, padding: 0 }}>
             <legend style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".09em", textTransform: "uppercase", color: "var(--faint)", marginBottom: 8 }}>
@@ -105,7 +106,7 @@ export default function EventAttendanceDialog({
                     checked={target === status}
                     onChange={() => setTarget(status)}
                   />
-                  {EVENT_PARTICIPANT_LABEL[status]}
+                  {EVENT_ATTENDANCE_LABEL[status]}
                 </label>
               ))}
             </div>

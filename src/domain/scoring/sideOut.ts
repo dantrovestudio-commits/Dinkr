@@ -90,15 +90,57 @@ export function gamesNeeded(bestOf: number): number {
   return Math.floor(bestOf / 2) + 1;
 }
 
+/**
+ * Owner-authorized S-1 approved preset list. Target/best-of combinations
+ * outside this list are never accepted; win-by-two is always true.
+ */
+export const APPROVED_SIDE_OUT_PRESETS: ReadonlyArray<SideOutRules> = [
+  { targetScore: 11, winByTwo: true, bestOf: 3 },
+  { targetScore: 11, winByTwo: true, bestOf: 1 },
+  { targetScore: 15, winByTwo: true, bestOf: 1 },
+  { targetScore: 21, winByTwo: true, bestOf: 1 },
+  { targetScore: 11, winByTwo: true, bestOf: 5 },
+];
+
+export function isApprovedSideOutPreset(rules: SideOutRules): boolean {
+  return APPROVED_SIDE_OUT_PRESETS.some(
+    (preset) =>
+      preset.targetScore === rules.targetScore &&
+      preset.winByTwo === rules.winByTwo &&
+      preset.bestOf === rules.bestOf,
+  );
+}
+
+/**
+ * Structural engine rule check. The scoring engine stays generic so its
+ * transitions can be tested directly; the configuration layer below restricts
+ * what the application actually stores and offers.
+ */
 export function validateRules(rules: SideOutRules): string[] {
   const issues: string[] = [];
   if (!Number.isInteger(rules.targetScore) || rules.targetScore < 1) {
-    issues.push("Target score must be a whole number of at least 1.");
+    issues.push("Target score must be a positive whole number.");
   }
   if (!Number.isInteger(rules.bestOf) || rules.bestOf < 1 || rules.bestOf % 2 === 0) {
     issues.push("Best-of must be a positive odd number.");
   }
-  if (typeof rules.winByTwo !== "boolean") issues.push("Choose whether the game must be won by two.");
+  if (typeof rules.winByTwo !== "boolean") {
+    issues.push("Win-by-two must be true or false.");
+  }
+  return issues;
+}
+
+/** Owner-approved configuration check used by commands and settings. */
+export function validateApprovedRules(rules: SideOutRules): string[] {
+  const issues = validateRules(rules);
+  if (rules.winByTwo !== true) {
+    issues.push("Approved presets always require win-by-two; it cannot be disabled.");
+  }
+  if (!isApprovedSideOutPreset(rules)) {
+    issues.push(
+      "Only the approved scoring presets (11 win-by-2 best of 3, 11 win-by-2 single game, 15 win-by-2 single game, 21 win-by-2 single game, 11 win-by-2 best of 5) are supported.",
+    );
+  }
   return issues;
 }
 

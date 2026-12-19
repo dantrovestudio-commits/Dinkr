@@ -1,33 +1,39 @@
 import type {
   ClubDatabase,
   Event,
+  EventAttendanceStatus,
   EventParticipant,
-  EventParticipantStatus,
+  EventRegistrationStatus,
   ID,
   Match,
 } from "../types";
 
 /**
- * Read-only Events projections (PRD §8, §11). Everything is derived from
- * canonical event, participant, player, venue, tournament and match records;
- * nothing is cached, repaired or persisted.
+ * Read-only Events projections (PRD §8, Addendum §18.4). Everything derives
+ * from canonical event, participant, player, guest, venue, tournament and
+ * match records; nothing is cached, repaired or persisted.
  */
 
-export type EventParticipantCounts = Record<EventParticipantStatus, number>;
+export type EventRegistrationCounts = Record<EventRegistrationStatus, number>;
+export type EventAttendanceCounts = Record<EventAttendanceStatus, number>;
 
 export interface EventListRow {
   event: Event;
   venueName: string | null;
   linkedTournamentName: string | null;
   participantCount: number;
-  participantCounts: EventParticipantCounts;
+  registrationCounts: EventRegistrationCounts;
+  confirmedCount: number;
+  waitlistedCount: number;
+  offeredCount: number;
   upcoming: boolean;
 }
 
 export interface EventParticipantRow {
   participant: EventParticipant;
-  playerName: string;
+  displayName: string;
   divisionName: string | null;
+  isGuest: boolean;
 }
 
 export interface EventDetailView {
@@ -35,7 +41,11 @@ export interface EventDetailView {
   venueName: string | null;
   linkedTournamentName: string | null;
   participants: EventParticipantRow[];
-  participantCounts: EventParticipantCounts;
+  registrationCounts: EventRegistrationCounts;
+  attendanceCounts: EventAttendanceCounts;
+  confirmedCount: number;
+  waitlistedCount: number;
+  offeredCount: number;
   matches: Match[];
   capacity: number | null;
   capacityNote: string;
@@ -48,13 +58,23 @@ const STATUS_ORDER: Record<Event["status"], number> = {
   cancelled: 3,
 };
 
-export function emptyParticipantCounts(): EventParticipantCounts {
-  return { registered: 0, "checked-in": 0, late: 0, withdrawn: 0, "no-show": 0, waitlisted: 0 };
+export function emptyRegistrationCounts(): EventRegistrationCounts {
+  return { confirmed: 0, waitlisted: 0, offered: 0, cancelled: 0, withdrawn: 0 };
 }
 
-export function countEventParticipants(participants: EventParticipant[]): EventParticipantCounts {
-  const counts = emptyParticipantCounts();
-  for (const participant of participants) counts[participant.status] += 1;
+export function emptyAttendanceCounts(): EventAttendanceCounts {
+  return { "not-recorded": 0, "checked-in": 0, late: 0, "no-show": 0, withdrawn: 0 };
+}
+
+export function countRegistrations(participants: EventParticipant[]): EventRegistrationCounts {
+  const counts = emptyRegistrationCounts();
+  for (const participant of participants) counts[participant.registrationStatus] += 1;
+  return counts;
+}
+
+export function countAttendance(participants: EventParticipant[]): EventAttendanceCounts {
+  const counts = emptyAttendanceCounts();
+  for (const participant of participants) counts[participant.attendanceStatus] += 1;
   return counts;
 }
 
@@ -76,6 +96,27 @@ function tournamentNameOf(db: ClubDatabase, event: Event): string | null {
   );
 }
 
+function participantName(db: ClubDatabase, participant: EventParticipant): string {
+  if (participant.playerId !== null) {
+    return db.players.find((player) => player.id === participant.playerId)?.fullName ?? `Unknown player ${participant.playerId}`;
+  }
+  if (participant.guestId !== null) {
+    return db.guests.find((guest) => guest.id === participant.guestId)?.displayName ?? `Unknown guest ${participant.guestId}`;
+  }
+  return participant.id;
+}
+
+/** Active waitlist queue ordered by the monotonic position (offers included). */
+export function waitlistOrder(participants: EventParticipant[]): EventParticipant[] {
+  return participants
+    .filter(
+      (participant) =>
+        (participant.registrationStatus === "waitlisted" || participant.registrationStatus === "offered") &&
+        participant.waitlistPosition !== null,
+    )
+    .sort((a, b) => (a.waitlistPosition ?? 0) - (b.waitlistPosition ?? 0));
+}
+
 export function deriveEventList(db: ClubDatabase): EventListRow[] {
   const today = todayLocal();
   return [...db.events]
@@ -87,12 +128,16 @@ export function deriveEventList(db: ClubDatabase): EventListRow[] {
     )
     .map((event) => {
       const participants = db.eventParticipants.filter((participant) => participant.eventId === event.id);
+      const registrationCounts = countRegistrations(participants);
       return {
         event,
         venueName: venueNameOf(db, event),
         linkedTournamentName: tournamentNameOf(db, event),
         participantCount: participants.length,
-        participantCounts: countEventParticipants(participants),
+        registrationCounts,
+        confirmedCount: registrationCounts.confirmed,
+        waitlistedCount: registrationCounts.waitlisted,
+        offeredCount: registrationCounts.offered,
         upcoming: event.date >= today && (event.status === "planned" || event.status === "active"),
       };
     });
@@ -105,17 +150,20 @@ export function deriveEventDetail(db: ClubDatabase, eventId: ID): EventDetailVie
   const participants: EventParticipantRow[] = db.eventParticipants
     .filter((participant) => participant.eventId === event.id)
     .map((participant) => {
-      const player = db.players.find((candidate) => candidate.id === participant.playerId);
+      const player = participant.playerId !== null
+        ? db.players.find((candidate) => candidate.id === participant.playerId)
+        : undefined;
       const division = player
         ? db.settings.divisions.find((candidate) => candidate.id === player.divisionId)
         : undefined;
       return {
         participant,
-        playerName: player?.fullName ?? `Unknown player ${participant.playerId}`,
+        displayName: participantName(db, participant),
         divisionName: division?.name ?? null,
+        isGuest: participant.guestId !== null,
       };
     })
-    .sort((a, b) => a.playerName.localeCompare(b.playerName));
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
   const matches = db.matches
     .filter((match) => match.eventId === event.id)
@@ -126,19 +174,23 @@ export function deriveEventDetail(db: ClubDatabase, eventId: ID): EventDetailVie
         a.createdAt.localeCompare(b.createdAt),
     );
 
+  const registrationCounts = countRegistrations(participants.map((row) => row.participant));
+  const attendanceCounts = countAttendance(participants.map((row) => row.participant));
   const capacityNote =
     event.capacity === null
-      ? "No capacity is configured."
-      : participants.length > event.capacity
-        ? `${participants.length} of ${event.capacity} registered — over capacity by ${participants.length - event.capacity}. Capacity is informational only: the PRD §18.4 policy (hard stop vs waitlist) is unresolved.`
-        : `${participants.length} of ${event.capacity} registered. Capacity is informational only: the PRD §18.4 policy (hard stop vs waitlist) is unresolved.`;
+      ? `Unlimited capacity. ${registrationCounts.confirmed} confirmed registration(s).`
+      : `${registrationCounts.confirmed} of ${event.capacity} place(s) confirmed; ${registrationCounts.offered} offer(s) reserve place(s); ${registrationCounts.waitlisted} waitlisted. Only confirmed registrations consume capacity.`;
 
   return {
     event,
     venueName: venueNameOf(db, event),
     linkedTournamentName: tournamentNameOf(db, event),
     participants,
-    participantCounts: countEventParticipants(participants.map((row) => row.participant)),
+    registrationCounts,
+    attendanceCounts,
+    confirmedCount: registrationCounts.confirmed,
+    waitlistedCount: registrationCounts.waitlisted,
+    offeredCount: registrationCounts.offered,
     matches,
     capacity: event.capacity,
     capacityNote,

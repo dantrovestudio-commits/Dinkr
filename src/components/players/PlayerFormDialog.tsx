@@ -35,6 +35,7 @@ export default function PlayerFormDialog({
   const [rating, setRating] = useState(String(db.settings.defaultStartingRating));
   const [phone, setPhone] = useState(player?.phone ?? "");
   const [email, setEmail] = useState(player?.email ?? "");
+  const [avatarUrl, setAvatarUrl] = useState(player?.avatarUrl ?? "");
   const [notes, setNotes] = useState(player?.notes ?? "");
   const [issues, setIssues] = useState<ReturnType<typeof issuesFor>>([]);
 
@@ -45,12 +46,12 @@ export default function PlayerFormDialog({
       return player
         ? updatePlayer(
             current,
-            { playerId: player.id, fullName, divisionId, phone, email, notes },
+            { playerId: player.id, fullName, divisionId, phone, email, notes, avatarUrl },
             ctx,
           )
         : registerPlayer(
             current,
-            { fullName, divisionId, initialRating: Number(rating), phone, email, notes },
+            { fullName, divisionId, initialRating: Number(rating), phone, email, notes, avatarUrl },
             ctx,
           );
     });
@@ -122,6 +123,17 @@ export default function PlayerFormDialog({
             <label htmlFor="player-email">Email (optional)</label>
             <input id="player-email" type="text" value={email} onChange={(event) => setEmail(event.target.value)} />
           </div>
+        </div>
+
+        <div className="field">
+          <label htmlFor="player-avatar">Avatar image URL (optional)</label>
+          <input
+            id="player-avatar"
+            type="url"
+            value={avatarUrl}
+            onChange={(event) => setAvatarUrl(event.target.value)}
+            placeholder="https://…"
+          />
         </div>
 
         <div className="field">

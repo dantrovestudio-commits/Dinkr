@@ -60,7 +60,7 @@ test.describe('M8.1 Events foundation', () => {
     await expect(detail(page)).toContainText('Winter Social');
     await expect(detail(page)).toContainText('Riverside');
     await expect(detail(page)).toContainText('16');
-    await expect(detail(page)).toContainText('informational only');
+    await expect(detail(page)).toContainText('Only confirmed registrations consume capacity');
 
     await detail(page).getByRole('button', { name: 'Edit event' }).click();
     dialog = page.getByRole('dialog', { name: 'Edit event' });
@@ -189,11 +189,14 @@ test.describe('M8.1 Events foundation', () => {
     db.events.push({
       id: 'e1', name: 'Club Social', type: 'Club gathering', date: '2026-12-20',
       startTime: '18:00', endTime: '20:00', venueId: null, description: '', capacity: 1,
+      registrationOpensAt: null, registrationClosesAt: null,
       status: 'planned', notes: '', linkedTournamentId: null, createdAt: NOW, updatedAt: NOW,
     });
     db.eventParticipants.push({
-      id: 'ep3', eventId: 'e1', playerId: 'p3', status: 'waitlisted',
-      registeredAt: NOW, checkedInAt: null, createdAt: NOW, updatedAt: NOW,
+      id: 'ep3', eventId: 'e1', playerId: 'p3', guestId: null,
+      registrationStatus: 'waitlisted', attendanceStatus: 'not-recorded', waitlistPosition: 1,
+      offeredAt: null, offerExpiresAt: null, registeredAt: NOW, confirmedAt: null, cancelledAt: null,
+      checkedInAt: null, notes: '', createdAt: NOW, updatedAt: NOW,
     });
     await seed(page, db);
     await ensureControlled(page);
@@ -205,49 +208,47 @@ test.describe('M8.1 Events foundation', () => {
 
     // Capacity is informational: both additions succeed over capacity.
     for (const name of ['Alex Rivera', 'Maya Chen']) {
-      await participants.getByRole('button', { name: 'Add player' }).click();
-      const addDialog = page.getByRole('dialog', { name: 'Add player to event' });
-      await addDialog.locator('.list-row', { hasText: name }).getByRole('button', { name: 'Add' }).click();
+      await participants.getByRole('button', { name: 'Register' }).click();
+      const addDialog = page.getByRole('dialog', { name: 'Register for event' });
+      await addDialog.locator('.list-row', { hasText: name }).getByRole('button', { name: 'Register' }).click();
       await addDialog.getByRole('button', { name: 'Done' }).click();
       await expect(addDialog).toHaveCount(0);
     }
-    await expect(participants).toContainText('Registered · 2');
-    await expect(detail).toContainText(/over capacity by \d+/);
+    await expect(participants).toContainText('Confirmed · 1');
+    await expect(participants).toContainText('Waitlisted · 2');
+    await expect(detail).toContainText('1 of 1 place(s) confirmed');
 
     // Duplicate prevention: already-added players are not offered again.
-    await participants.getByRole('button', { name: 'Add player' }).click();
-    const duplicateCheck = page.getByRole('dialog', { name: 'Add player to event' });
+    await participants.getByRole('button', { name: 'Register' }).click();
+    const duplicateCheck = page.getByRole('dialog', { name: 'Register for event' });
     await expect(duplicateCheck).not.toContainText('Alex Rivera');
     await duplicateCheck.getByRole('button', { name: 'Done' }).click();
 
     // Attendance update.
     const alex = participants.locator('.list-row', { hasText: 'Alex Rivera' });
-    await alex.getByRole('button', { name: 'Update' }).click();
+    await alex.getByRole('button', { name: 'Attendance' }).click();
     let dialog = page.getByRole('dialog', { name: 'Update Alex Rivera' });
     await dialog.getByRole('radio', { name: 'Checked in' }).check();
     await dialog.getByRole('button', { name: 'Save attendance' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(alex).toContainText('Checked in');
 
-    // Waitlisted records are preserved with no waitlist operations.
+    // Waitlisted records keep their registration state; attendance applies to confirmed entries.
     const waitlisted = participants.locator('.list-row', { hasText: 'Jordan Park' });
-    await waitlisted.getByRole('button', { name: 'Update' }).click();
-    dialog = page.getByRole('dialog', { name: 'Update Jordan Park' });
-    await expect(dialog).toContainText('Waitlist policy is blocked');
-    await expect(dialog.getByRole('radio')).toHaveCount(0);
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(waitlisted).toContainText('Waitlisted');
+    await expect(waitlisted.getByRole('button', { name: 'Attendance' })).toHaveCount(0);
 
     // Removal needs confirmation and keeps the club player.
     const maya = participants.locator('.list-row', { hasText: 'Maya Chen' });
-    await maya.getByRole('button', { name: 'Remove' }).click();
-    await page.getByRole('dialog', { name: 'Remove this participant?' }).getByRole('button', { name: 'Cancel' }).click();
+    await maya.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('dialog', { name: 'Cancel this registration?' }).getByRole('button', { name: 'Keep registration' }).click();
     await expect(maya).toBeVisible();
-    await maya.getByRole('button', { name: 'Remove' }).click();
+    await maya.getByRole('button', { name: 'Cancel' }).click();
     await page
-      .getByRole('dialog', { name: 'Remove this participant?' })
-      .getByRole('button', { name: 'Remove participant' })
+      .getByRole('dialog', { name: 'Cancel this registration?' })
+      .getByRole('button', { name: 'Cancel registration' })
       .click();
-    await expect(participants).not.toContainText('Maya Chen');
+    await expect(participants.locator('.list-row', { hasText: 'Maya Chen' })).toContainText('Cancelled');
     const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), CLUB_DB_KEY);
     expect(stored.players.some((player: { fullName: string }) => player.fullName === 'Maya Chen')).toBe(true);
 
@@ -265,7 +266,7 @@ test.describe('M8.1 Events foundation', () => {
 
     // Mobile usability of the attendance dialog.
     await page.setViewportSize({ width: 320, height: 740 });
-    await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Update' }).click();
+    await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Attendance' }).click();
     const narrow = page.getByRole('dialog', { name: 'Update Alex Rivera' });
     await expect(narrow).toBeVisible();
     const metrics = await page.evaluate(() => ({
@@ -283,24 +284,29 @@ test.describe('M8.1 Events foundation', () => {
     db.tournaments.push({
       id: 't1', name: 'Winter Cup', date: '2026-12-20', startTime: '09:00', venueId: null,
       courtIds: [], format: 'doubles', tournamentFormat: 'round-robin', entryMode: 'fixed-doubles',
-      scoringSnapshot: null, seedingConfig: {}, qualificationRules: {}, status: 'draft',
+      scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+      seedingConfig: {}, qualificationRules: {}, status: 'draft',
       rosterLockedAt: null, notes: '', createdAt: NOW, updatedAt: NOW,
     });
     db.events.push(
       {
         id: 'e1', name: 'Club Social', type: 'Club gathering', date: '2026-12-20',
         startTime: '18:00', endTime: '20:00', venueId: null, description: '', capacity: null,
+        registrationOpensAt: null, registrationClosesAt: null,
         status: 'planned', notes: '', linkedTournamentId: 't1', createdAt: NOW, updatedAt: NOW,
       },
       {
         id: 'e2', name: 'Practice Night', type: 'Practice', date: '2026-12-21',
         startTime: '18:00', endTime: null, venueId: null, description: '', capacity: null,
+        registrationOpensAt: null, registrationClosesAt: null,
         status: 'planned', notes: '', linkedTournamentId: null, createdAt: NOW, updatedAt: NOW,
       },
     );
     db.eventParticipants.push({
-      id: 'ep1', eventId: 'e1', playerId: 'p1', status: 'checked-in',
-      registeredAt: NOW, checkedInAt: NOW, createdAt: NOW, updatedAt: NOW,
+      id: 'ep1', eventId: 'e1', playerId: 'p1', guestId: null,
+      registrationStatus: 'confirmed', attendanceStatus: 'checked-in', waitlistPosition: null,
+      offeredAt: null, offerExpiresAt: null, registeredAt: NOW, confirmedAt: NOW, cancelledAt: null,
+      checkedInAt: NOW, notes: '', createdAt: NOW, updatedAt: NOW,
     });
     await seed(page, db);
     await ensureControlled(page);
@@ -323,7 +329,7 @@ test.describe('M8.1 Events foundation', () => {
     await expect(detail).toContainText('read-only');
     await expect(detail).toContainText('Winter Cup');
     await expect(participants).toContainText('Alex Rivera');
-    await expect(participants.getByRole('button', { name: 'Add player' })).toBeDisabled();
+    await expect(participants.getByRole('button', { name: 'Register' })).toBeDisabled();
     await expect(detail.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
 
     // History remains findable and shows attendance + tournament summaries.
@@ -331,7 +337,7 @@ test.describe('M8.1 Events foundation', () => {
     await page.getByLabel('Status').selectOption('completed');
     const completedRow = page.getByRole('button', { name: 'Open event Club Social' });
     await expect(completedRow).toContainText('Winter Cup');
-    await expect(completedRow).toContainText('1 checked in');
+    await expect(completedRow).toContainText('1 participant · 1 confirmed');
 
     // Cancellation preserves the record and locks it.
     await page.getByLabel('Status').selectOption('all');
@@ -363,11 +369,14 @@ test.describe('M8.1 Events foundation', () => {
     db.events.push({
       id: 'e1', name: 'Dialog Event', type: 'Practice', date: '2026-12-20',
       startTime: '18:00', endTime: null, venueId: null, description: '', capacity: null,
+      registrationOpensAt: null, registrationClosesAt: null,
       status: 'planned', notes: '', linkedTournamentId: null, createdAt: NOW, updatedAt: NOW,
     });
     db.eventParticipants.push({
-      id: 'ep1', eventId: 'e1', playerId: 'p1', status: 'registered',
-      registeredAt: NOW, checkedInAt: null, createdAt: NOW, updatedAt: NOW,
+      id: 'ep1', eventId: 'e1', playerId: 'p1', guestId: null,
+      registrationStatus: 'confirmed', attendanceStatus: 'not-recorded', waitlistPosition: null,
+      offeredAt: null, offerExpiresAt: null, registeredAt: NOW, confirmedAt: NOW, cancelledAt: null,
+      checkedInAt: null, notes: '', createdAt: NOW, updatedAt: NOW,
     });
     await seed(page, db);
     await page.goto('./#/events?event=e1');
@@ -390,26 +399,26 @@ test.describe('M8.1 Events foundation', () => {
       await expect(dialog).toHaveCount(0);
 
       // Attendance update
-      await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Update' }).click();
+      await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Attendance' }).click();
       dialog = page.getByRole('dialog', { name: 'Update Alex Rivera' });
       await expect(dialog.getByRole('button', { name: 'Save attendance' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
 
       // Add participant
-      await participants.getByRole('button', { name: 'Add player' }).click();
-      dialog = page.getByRole('dialog', { name: 'Add player to event' });
+      await participants.getByRole('button', { name: 'Register' }).click();
+      dialog = page.getByRole('dialog', { name: 'Register for event' });
       await expect(dialog.getByRole('button', { name: 'Done' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
 
       // Remove confirmation
-      await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Remove' }).click();
-      dialog = page.getByRole('dialog', { name: 'Remove this participant?' });
+      await participants.locator('.list-row', { hasText: 'Alex Rivera' }).getByRole('button', { name: 'Cancel' }).click();
+      dialog = page.getByRole('dialog', { name: 'Cancel this registration?' });
       await expect(dialog).toBeVisible();
       const removeDescribed = await dialog.getAttribute('aria-describedby');
       expect(removeDescribed).toBeTruthy();
-      await expect(dialog.getByRole('button', { name: 'Remove participant' })).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Cancel registration' })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
 
@@ -433,6 +442,8 @@ test.describe('M8.1 Events foundation', () => {
       venueId: 'v1',
       description: 'A description long enough to wrap on a narrow phone without forcing horizontal scrolling anywhere.',
       capacity: 8,
+      registrationOpensAt: null,
+      registrationClosesAt: null,
       status: 'planned',
       notes: 'Notes',
       linkedTournamentId: null,

@@ -142,6 +142,11 @@ export default function PlayersPage({
           </div>
         </div>
 
+        <div className="module-chips" style={{ padding: "0 22px 14px" }}>
+          <span className="chip lime">{filtered.length} of {db.players.length} shown</span>
+          {hasFilters && <span className="chip coral">Filters active</span>}
+        </div>
+
         {db.players.length === 0 ? (
           <div className="empty-block" role="status">
             <span className="empty-ico" aria-hidden><Users size={18} /></span>
@@ -176,7 +181,7 @@ export default function PlayersPage({
                   onClick={() => setProfileId(player.id)}
                   aria-label={`Open profile for ${player.fullName}`}
                 >
-                  <Avatar name={player.fullName} size="md" />
+                  <Avatar name={player.fullName} size="md" src={player.avatarUrl || null} />
                   <span className="list-main">
                     <b>{player.fullName}</b>
                     <span className="muted">

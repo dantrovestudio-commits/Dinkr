@@ -52,7 +52,9 @@ function baseDb(): ClubDatabase {
   for (const id of ['e1', 'e2']) {
     db.events.push({
       id, name: `Event ${id}`, type: 'Club gathering', date: '2026-12-20', startTime: '09:00',
-      endTime: null, venueId: 'v1', description: '', capacity: null, status: 'planned', notes: '',
+      endTime: null, venueId: 'v1', description: '', capacity: null,
+      registrationOpensAt: null, registrationClosesAt: null,
+      status: 'planned', notes: '',
       linkedTournamentId: null, createdAt: NOW, updatedAt: NOW,
     });
   }
@@ -139,7 +141,7 @@ describe('tournament commands (M9.1)', () => {
     const updated = ok(
       updateTournament(
         entry.db,
-        { ...input({ name: 'Winter Classic II', courtIds: ['c1'], scoring: null }), tournamentId },
+        { ...input({ name: 'Winter Classic II', courtIds: ['c1'], scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 1 } }), tournamentId },
         ctx(),
       ),
     );
@@ -147,7 +149,7 @@ describe('tournament commands (M9.1)', () => {
       id: tournamentId,
       name: 'Winter Classic II',
       courtIds: ['c1'],
-      scoringSnapshot: null,
+      scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 1 },
       status: 'draft',
       createdAt: NOW,
     });

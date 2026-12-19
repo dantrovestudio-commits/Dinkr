@@ -12,7 +12,7 @@ import type {
 import { addPlayer, freshDb } from './helpers/playerFixtures';
 
 const NOW = '2026-12-17T10:00:00.000Z';
-const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 };
+const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
 let counter: number;
 
 beforeEach(() => {
@@ -40,9 +40,14 @@ function addSession(db: ClubDatabase, status: OpenPlaySession['status'] = 'activ
     courtIds: [],
     notes: '',
     format: 'doubles',
+    targetCompletedMatches: 3,
     maxGamesPerPlayer: null,
     scoringSnapshot: SCORING,
     status,
+    seriesId: null,
+    seriesOccurrenceKey: null,
+    seriesRevision: null,
+    seriesOverride: false,
     createdAt: NOW,
     updatedAt: NOW,
   };
@@ -177,3 +182,4 @@ describe('attendance availability projection (M5.2.2)', () => {
     expect(deriveAttendanceBoard(baseDb(), 'missing')).toBeNull();
   });
 });
+

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveClubRatingLedger, derivePlayerRatingLedger } from '../../src/domain/projections/ratingLedger';
 import type { ClubDatabase, RatingApplication } from '../../src/domain/types';
+import { INITIAL_RATING_PARAMETERS } from '../../src/domain/defaults';
 import { addBaseline, addMatch, addMatchApplication, addPlayer, freshDb } from './helpers/playerFixtures';
 
 const EARLIER = '2026-12-15T09:00:00.000Z';
@@ -21,12 +22,21 @@ function addReversal(
     ratingBefore: before,
     delta: after - before,
     ratingAfter: after,
-    parameterVersion: null,
-    formulaVersion: null,
+    matchCategory: null,
+    calculationParameters: { ...INITIAL_RATING_PARAMETERS },
+    parameterVersion: INITIAL_RATING_PARAMETERS.parameterVersion,
+    formulaVersion: INITIAL_RATING_PARAMETERS.formulaVersion,
+    sourceResultVersion: null,
     timestamp: NOW,
     reversalReference: targetId,
     kind: 'reversal',
     reason: 'test reversal',
+    supersededBy: null,
+    supersededAt: null,
+    supersededReason: null,
+    administrator: null,
+    replacesApplicationId: null,
+    replayBatchId: null,
   };
   db.ratingApplications.push(application);
   return application;
@@ -53,9 +63,9 @@ describe('rating ledger projection (M7.1)', () => {
     expect(ledger.averageRating).toBeNull();
     expect(ledger.minimumRating).toBeNull();
     expect(ledger.maximumRating).toBeNull();
-    expect(ledger.formulaVersion).toBeNull();
+    expect(ledger.formulaVersion).toBe('dinkr-rating-v1');
     expect(ledger.parameterVersions).toEqual([]);
-    expect(ledger.formulaVersions).toEqual([]);
+    expect(ledger.formulaVersions).toEqual(['dinkr-rating-v1']);
     expect(ledger.inconsistencies).toEqual([]);
   });
 
@@ -110,12 +120,11 @@ describe('rating ledger projection (M7.1)', () => {
 
   it('exposes parameter and formula versions from records and settings', () => {
     const db = playerWithBaselines();
-    db.ratingApplications[0] = { ...db.ratingApplications[0], parameterVersion: 'params-v1', formulaVersion: 'formula-v1' };
-    db.settings.ratingParameters.formulaVersion = 'formula-v1';
+    db.ratingApplications[0] = { ...db.ratingApplications[0], parameterVersion: 'params-v1' };
     const ledger = deriveClubRatingLedger(db);
-    expect(ledger.parameterVersions).toEqual(['params-v1']);
-    expect(ledger.formulaVersions).toEqual(['formula-v1']);
-    expect(ledger.formulaVersion).toBe('formula-v1');
+    expect(ledger.parameterVersions).toEqual(['dinkr-rating-v1', 'params-v1']);
+    expect(ledger.formulaVersions).toEqual(['dinkr-rating-v1']);
+    expect(ledger.formulaVersion).toBe('dinkr-rating-v1');
   });
 
   it('reuses the existing classification function for its distribution', () => {

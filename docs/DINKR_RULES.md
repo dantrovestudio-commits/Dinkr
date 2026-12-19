@@ -11,7 +11,7 @@ Rules hierarchy:
 3. Architecture and implementation documentation in this directory.
 4. Existing code and tests.
 
-Never invent replacement rules. Where code conflicts with rules, record/fix the code in Stage 2, not the specification. The addendum resolves §18.1–§18.13. Stage 1 documents rules without changing application behavior.
+Never invent replacement rules. Where code conflicts with rules, fix the code in Stage 2, not the specification. The addendum resolves §18.1–§18.13. Stage 1 documented the rules without changing application behavior; Stage 2 is implementing them.
 
 ## 2. Product identity and hard constraints
 

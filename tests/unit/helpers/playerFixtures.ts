@@ -1,7 +1,8 @@
-import { createEmptyClubDatabase } from '../../../src/domain/defaults';
+import { createEmptyClubDatabase, INITIAL_RATING_PARAMETERS } from '../../../src/domain/defaults';
 import type {
   ClubDatabase,
   Match,
+  MatchCategory,
   MatchStatus,
   Player,
   RatingApplication,
@@ -38,8 +39,20 @@ export function addPlayer(db: ClubDatabase, id: string, overrides: Partial<Playe
   return player;
 }
 
+function derivedEligibility(
+  category: MatchCategory,
+  status: MatchStatus,
+  resultKind: Match['resultKind'],
+): { eligible: boolean; reason: string } {
+  const eligible =
+    status === 'completed' &&
+    resultKind === 'played' &&
+    (category === 'open-play' || category === 'internal-mini-tournament');
+  return { eligible, reason: eligible ? 'test eligible fixture' : 'test ineligible fixture' };
+}
+
 /**
- * Adds a structurally valid match involving the given player IDs. Completed
+ * Adds a structurally valid v3 match involving the given player IDs. Completed
  * matches also get their matching result version so the whole database passes
  * `validateClubDatabase`.
  */
@@ -52,17 +65,20 @@ export function addMatch(
     status?: MatchStatus;
     eligible?: boolean;
     winner?: SideId;
+    category?: MatchCategory;
+    completedAt?: string;
   },
 ): Match {
   const status = options.status ?? 'completed';
   const winner: SideId | null = status === 'completed' ? (options.winner ?? 'A') : null;
+  const category = options.category ?? (options.eligible ? 'open-play' : 'standalone');
   const games =
     status === 'completed' && winner
       ? [{ gameNumber: 1, scoreA: winner === 'A' ? 11 : 5, scoreB: winner === 'A' ? 5 : 11, winner }]
       : [];
   const match: Match = {
     id: options.id,
-    category: 'standalone',
+    category,
     sessionId: null,
     eventId: null,
     tournamentId: null,
@@ -72,16 +88,26 @@ export function addMatch(
       B: { label: 'Side B', players: options.sideB.map((id) => ({ playerId: id, name: `Player ${id}` })) },
     },
     scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+    ratingParameters: { ...INITIAL_RATING_PARAMETERS },
     games,
     winner,
     courtId: null,
     scheduledOrder: null,
+    scheduledStartAt: null,
     status,
-    ratingEligibility: { eligible: options.eligible ?? false, reason: 'test fixture' },
+    resultKind: 'played',
+    administrativeReason: null,
+    administrativeActor: null,
+    ratingEligibility: derivedEligibility(category, status, 'played'),
     resultVersion: status === 'completed' ? 1 : 0,
+    locked: false,
+    assignmentOrigin: 'manual',
+    overrideReason: null,
+    reviewRequired: false,
+    reviewReason: null,
     createdAt: FIXTURE_NOW,
     startedAt: status === 'scheduled' ? null : FIXTURE_NOW,
-    completedAt: status === 'completed' ? FIXTURE_NOW : null,
+    completedAt: status === 'completed' ? (options.completedAt ?? FIXTURE_NOW) : null,
     updatedAt: FIXTURE_NOW,
     notes: '',
     voidReason: status === 'void' ? 'test fixture' : null,
@@ -94,10 +120,13 @@ export function addMatch(
       id: `version-${options.id}`,
       matchId: options.id,
       version: 1,
+      resultKind: 'played',
       games,
       winner,
       correctionReason: null,
-      timestamp: FIXTURE_NOW,
+      administrativeReason: null,
+      administrativeActor: null,
+      timestamp: options.completedAt ?? FIXTURE_NOW,
       hostLabel: null,
     });
   }
@@ -117,12 +146,21 @@ export function addBaseline(
     ratingBefore: rating,
     delta: 0,
     ratingAfter: rating,
-    parameterVersion: null,
-    formulaVersion: null,
+    matchCategory: null,
+    calculationParameters: { ...INITIAL_RATING_PARAMETERS },
+    parameterVersion: INITIAL_RATING_PARAMETERS.parameterVersion,
+    formulaVersion: INITIAL_RATING_PARAMETERS.formulaVersion,
+    sourceResultVersion: null,
     timestamp,
     reversalReference: null,
     kind: 'initial-assessment',
     reason: 'test baseline',
+    supersededBy: null,
+    supersededAt: null,
+    supersededReason: null,
+    administrator: null,
+    replacesApplicationId: null,
+    replayBatchId: null,
   };
   db.ratingApplications.push(application);
   return application;
@@ -134,6 +172,7 @@ export function addMatchApplication(
   playerId: string,
   overrides: Partial<RatingApplication> = {},
 ): RatingApplication {
+  const match = db.matches.find((candidate) => candidate.id === matchId);
   const application: RatingApplication = {
     id: `application-${matchId}-${playerId}`,
     matchId,
@@ -141,12 +180,21 @@ export function addMatchApplication(
     ratingBefore: 2.5,
     delta: 0.1,
     ratingAfter: 2.6,
-    parameterVersion: null,
-    formulaVersion: null,
+    matchCategory: match?.category ?? 'open-play',
+    calculationParameters: { ...INITIAL_RATING_PARAMETERS },
+    parameterVersion: INITIAL_RATING_PARAMETERS.parameterVersion,
+    formulaVersion: INITIAL_RATING_PARAMETERS.formulaVersion,
+    sourceResultVersion: match?.resultVersion ?? 1,
     timestamp: FIXTURE_NOW,
     reversalReference: null,
     kind: 'match',
     reason: 'test fixture',
+    supersededBy: null,
+    supersededAt: null,
+    supersededReason: null,
+    administrator: null,
+    replacesApplicationId: null,
+    replayBatchId: null,
     ...overrides,
   };
   db.ratingApplications.push(application);

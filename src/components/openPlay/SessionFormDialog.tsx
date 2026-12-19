@@ -2,10 +2,13 @@ import { useState, type FormEvent } from "react";
 import { createCommandContext } from "../../app/commandContext";
 import type { ExecuteOutcome, RunCommand } from "../../app/executeCommand";
 import type { CommandIssue } from "../../domain/commands/result";
-import { createOpenPlaySession, updateOpenPlaySession } from "../../domain/commands/openPlay";
-import type { ClubDatabase, MatchFormat, OpenPlaySession } from "../../domain/types";
+import { createOpenPlaySession, createOpenPlaySeries, generateOpenPlaySeriesOccurrences, updateOpenPlaySession } from "../../domain/commands/openPlay";
+import type { ClubDatabase, MatchFormat, OpenPlaySession, RecurrencePattern } from "../../domain/types";
+import { DEFAULT_SCORING_CONFIG } from "../../domain/defaults";
 import Dialog from "../Dialog";
 import { Issues } from "./openPlayUi";
+
+const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 function issuesFor(outcome: ExecuteOutcome<unknown>): CommandIssue[] {
   if (outcome.status === "invalid") return outcome.issues;
@@ -38,14 +41,24 @@ export default function SessionFormDialog({
   const [venueId, setVenueId] = useState(session?.venueId ?? "");
   const [courtIds, setCourtIds] = useState<string[]>(session?.courtIds ?? []);
   const [format, setFormat] = useState<MatchFormat>(session?.format ?? "doubles");
-  const [maxGames, setMaxGames] = useState(session?.maxGamesPerPlayer?.toString() ?? "");
-  const [target, setTarget] = useState(session?.scoringSnapshot?.targetScore.toString() ?? "");
-  const [bestOf, setBestOf] = useState(session?.scoringSnapshot?.bestOf.toString() ?? "");
+  // New sessions start from the approved club default; edited sessions keep their snapshot.
+  const defaultScoring = db.settings.scoringDefaults ?? DEFAULT_SCORING_CONFIG;
+  const [maxGames, setMaxGames] = useState(
+    session ? (session.maxGamesPerPlayer?.toString() ?? "") : (db.settings.openPlayDefaults.maxGamesPerPlayer?.toString() ?? ""),
+  );
+  const [targetCompleted, setTargetCompleted] = useState(
+    (session?.targetCompletedMatches ?? db.settings.openPlayDefaults.targetCompletedMatches).toString(),
+  );
+  const [target, setTarget] = useState(session?.scoringSnapshot?.targetScore.toString() ?? defaultScoring.targetScore.toString());
+  const [bestOf, setBestOf] = useState(session?.scoringSnapshot?.bestOf.toString() ?? defaultScoring.bestOf.toString());
   const [winByTwo, setWinByTwo] = useState<"" | "yes" | "no">(
-    session?.scoringSnapshot ? (session.scoringSnapshot.winByTwo ? "yes" : "no") : "",
+    session?.scoringSnapshot ? (session.scoringSnapshot.winByTwo ? "yes" : "no") : defaultScoring.winByTwo ? "yes" : "",
   );
   const [notes, setNotes] = useState(session?.notes ?? "");
   const [roster, setRoster] = useState<string[]>([]);
+  const [repeat, setRepeat] = useState<"none" | RecurrencePattern>("none");
+  const [anchorDate, setAnchorDate] = useState(session?.date ?? "");
+  const [weekdays, setWeekdays] = useState<number[]>([]);
   const [issues, setIssues] = useState<CommandIssue[]>([]);
 
   const venues = [...db.venues].sort((a, b) => a.name.localeCompare(b.name));
@@ -93,6 +106,7 @@ export default function SessionFormDialog({
       venueId: venueId || null,
       courtIds,
       format,
+      targetCompletedMatches: Number(targetCompleted),
       maxGamesPerPlayer: maxGames.trim() ? Number(maxGames) : null,
       scoring,
       notes,
@@ -106,6 +120,58 @@ export default function SessionFormDialog({
         return;
       }
       setIssues(issuesFor(outcome));
+      return;
+    }
+
+    if (repeat !== "none") {
+      const local: CommandIssue[] = [];
+      if (!anchorDate) local.push({ path: "anchorDate", message: "Choose the series anchor date." });
+      if (!endTime) local.push({ path: "endTime", message: "An end time is required to derive the series duration." });
+      if (repeat === "selected-weekdays" && weekdays.length === 0) {
+        local.push({ path: "weekdays", message: "Select at least one weekday." });
+      }
+      if (local.length > 0) {
+        setIssues(local);
+        return;
+      }
+      const [startHour, startMinute] = startTime.split(":").map(Number);
+      const [endHour, endMinute] = endTime.split(":").map(Number);
+      const durationMinutes = endHour * 60 + endMinute - (startHour * 60 + startMinute);
+      const outcome = runCommand((current) =>
+        createOpenPlaySeries(
+          current,
+          {
+            name,
+            startTime,
+            endTime,
+            durationMinutes,
+            venueId: venueId || null,
+            courtIds,
+            notes,
+            format,
+            targetCompletedMatches: Number(targetCompleted),
+            maxGamesPerPlayer: maxGames.trim() ? Number(maxGames) : null,
+            scoring,
+            pattern: repeat,
+            anchorDate,
+            weekdays,
+          },
+          createCommandContext(),
+        ),
+      );
+      if (outcome.status !== "saved") {
+        setIssues(issuesFor(outcome));
+        return;
+      }
+      const seriesId = outcome.value;
+      const generated = runCommand((current) =>
+        generateOpenPlaySeriesOccurrences(current, { seriesId }, createCommandContext()),
+      );
+      if (generated.status !== "saved" && generated.status !== "unchanged") {
+        setIssues(issuesFor(generated));
+        return;
+      }
+      onClose();
       return;
     }
 
@@ -172,7 +238,11 @@ export default function SessionFormDialog({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="session-max-games">Max games per player (optional)</label>
+            <label htmlFor="session-target-completed">Target completed matches</label>
+            <input id="session-target-completed" type="number" min={1} step={1} value={targetCompleted} onChange={(e) => setTargetCompleted(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="session-max-games">Soft max games per player (optional)</label>
             <input id="session-max-games" type="number" min={1} step={1} value={maxGames} onChange={(e) => setMaxGames(e.target.value)} />
           </div>
         </div>
@@ -215,12 +285,75 @@ export default function SessionFormDialog({
           <label htmlFor="session-win-by-two">Win by two</label>
           <select id="session-win-by-two" value={winByTwo} onChange={(e) => setWinByTwo(e.target.value as typeof winByTwo)}>
             <option value="">Choose…</option>
-            <option value="yes">Yes</option>
-            <option value="no">No</option>
+            <option value="yes">Yes (required)</option>
           </select>
         </div>
 
         {!session && (
+          <>
+            <div className="field-grid">
+              <div className="field">
+                <label htmlFor="session-repeat">Repeat</label>
+                <select
+                  id="session-repeat"
+                  value={repeat}
+                  onChange={(event) => {
+                    const value = event.target.value as "none" | RecurrencePattern;
+                    setRepeat(value);
+                    if (value !== "none" && !anchorDate) setAnchorDate(date);
+                  }}
+                >
+                  <option value="none">Does not repeat</option>
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="selected-weekdays">Selected weekdays</option>
+                  <option value="every-two-weeks">Every two weeks</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </div>
+              {repeat !== "none" && (
+                <div className="field">
+                  <label htmlFor="session-anchor">Anchor date</label>
+                  <input
+                    id="session-anchor"
+                    type="date"
+                    value={anchorDate}
+                    onChange={(event) => setAnchorDate(event.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+            {repeat === "selected-weekdays" && (
+              <div className="field">
+                <label>Weekdays</label>
+                <div className="checkbox-grid">
+                  {WEEKDAY_LABELS.map((label, value) => (
+                    <label key={label}>
+                      <input
+                        type="checkbox"
+                        checked={weekdays.includes(value)}
+                        onChange={() =>
+                          setWeekdays((current) =>
+                            current.includes(value) ? current.filter((day) => day !== value) : [...current, value],
+                          )
+                        }
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            {repeat !== "none" && (
+              <p className="muted module-note">
+                The next eight weeks of occurrences are generated from the anchor. Existing occurrences, including
+                cancelled ones, are never duplicated.
+              </p>
+            )}
+          </>
+        )}
+
+        {!session && repeat === "none" && (
           <div className="field">
             <label>Initial roster (optional)</label>
             {activePlayers.length === 0 ? (

@@ -88,11 +88,8 @@ Participant lifecycle supports registration/confirmation/waitlist, offer/promoti
 - Invalid/schedule-conflicting records reject atomically with visible errors.
 - Guests are visually identified and never imply a permanent player/rating account was created.
 
-## 7. Current implementation gap (Stage 1)
+## 7. Implementation status
 
-At baseline `904aeb5`:
+Implemented: registration windows, confirmed-only capacity accounting, monotonic non-reused waitlist positions, atomic two-hour promotion offers with accept/decline/expiry and direct confirmation near the event, capacity-increase promotion, guest records that never create players or ratings, separate attendance, and preserved history.
 
-- Events CRUD, participation, check-in/attendance statuses, and event history exist.
-- `Event` stores `capacity` but does not yet have registration opening/closing fields.
-- `EventParticipant` references only `playerId` and carries one conflated status; there are no guest records/references, waitlist positions, promotion offers/expiry, sequential promotion, or enforced confirmed-only capacity accounting.
-- Stage 2 must perform a versioned schema migration and implement all §18.4 rules above, with tests for capacity full/waitlist order, atomic two-hour offer promotion/expiry, capacity increase/decrease, direct confirmation within two hours, guest isolation, and attendance/no-show separation. Do not present capacity/waitlist as completed before then.
+Remaining gap: the Events UI exposes the main flows, but offer countdown display and every edge transition still need E2E coverage.

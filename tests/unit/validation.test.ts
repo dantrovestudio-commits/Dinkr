@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createEmptyClubDatabase } from '../../src/domain/defaults';
+import { createEmptyClubDatabase, INITIAL_RATING_PARAMETERS } from '../../src/domain/defaults';
 import type {
   ClubDatabase,
   Match,
@@ -33,7 +33,7 @@ function completedMatch(id: string): { match: Match; version: NonNullable<ClubDa
   const games = [{ gameNumber: 1, scoreA: 11, scoreB: 7, winner: 'A' as const }];
   const match: Match = {
     id,
-    category: 'standalone',
+    category: 'open-play',
     sessionId: null,
     eventId: null,
     tournamentId: null,
@@ -43,13 +43,23 @@ function completedMatch(id: string): { match: Match; version: NonNullable<ClubDa
       B: { label: 'Side B', players: [{ playerId: 'p2', name: 'Player p2' }] },
     },
     scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+    ratingParameters: { ...INITIAL_RATING_PARAMETERS },
     games,
     winner: 'A',
     courtId: null,
     scheduledOrder: null,
+    scheduledStartAt: null,
     status: 'completed',
+    resultKind: 'played',
+    administrativeReason: null,
+    administrativeActor: null,
     ratingEligibility: { eligible: true, reason: 'test fixture' },
     resultVersion: 1,
+    locked: false,
+    assignmentOrigin: 'manual',
+    overrideReason: null,
+    reviewRequired: false,
+    reviewReason: null,
     createdAt: NOW,
     startedAt: NOW,
     completedAt: NOW,
@@ -61,7 +71,19 @@ function completedMatch(id: string): { match: Match; version: NonNullable<ClubDa
   };
   return {
     match,
-    version: { id: `v-${id}`, matchId: id, version: 1, games, winner: 'A', correctionReason: null, timestamp: NOW, hostLabel: null },
+    version: {
+      id: `v-${id}`,
+      matchId: id,
+      version: 1,
+      resultKind: 'played',
+      games,
+      winner: 'A',
+      correctionReason: null,
+      administrativeReason: null,
+      administrativeActor: null,
+      timestamp: NOW,
+      hostLabel: null,
+    },
   };
 }
 
@@ -73,12 +95,21 @@ function ratingApp(overrides: Partial<RatingApplication>): RatingApplication {
     ratingBefore: 2.5,
     delta: 0.1,
     ratingAfter: 2.6,
-    parameterVersion: null,
-    formulaVersion: null,
+    matchCategory: 'open-play',
+    calculationParameters: { ...INITIAL_RATING_PARAMETERS },
+    parameterVersion: INITIAL_RATING_PARAMETERS.parameterVersion,
+    formulaVersion: INITIAL_RATING_PARAMETERS.formulaVersion,
+    sourceResultVersion: 1,
     timestamp: NOW,
     reversalReference: null,
     kind: 'match',
     reason: 'test fixture',
+    supersededBy: null,
+    supersededAt: null,
+    supersededReason: null,
+    administrator: null,
+    replacesApplicationId: null,
+    replayBatchId: null,
     ...overrides,
   };
 }
@@ -217,7 +248,7 @@ function tournamentFixture(): Tournament {
     format: 'singles',
     tournamentFormat: 'single-elimination',
     entryMode: 'singles',
-    scoringSnapshot: null,
+    scoringSnapshot: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
     seedingConfig: {},
     qualificationRules: {},
     status: 'draft',
@@ -258,13 +289,23 @@ function payloadMatch(id: string): Match {
       B: { label: 'B', players: [{ playerId: 'p2', name: 'Player p2' }] },
     },
     scoring: { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 },
+    ratingParameters: { ...INITIAL_RATING_PARAMETERS },
     games: [],
     winner: null,
     courtId: null,
     scheduledOrder: null,
+    scheduledStartAt: null,
     status: 'scheduled',
+    resultKind: 'played',
+    administrativeReason: null,
+    administrativeActor: null,
     ratingEligibility: { eligible: false, reason: 'payload fixture' },
     resultVersion: 0,
+    locked: false,
+    assignmentOrigin: 'generated',
+    overrideReason: null,
+    reviewRequired: false,
+    reviewReason: null,
     createdAt: NOW,
     startedAt: null,
     completedAt: null,
@@ -290,6 +331,9 @@ function validPayload(): TournamentSnapshotPayload {
       refFixture('r1', 'm1', { type: 'entrant', entryId: 'e1' }, { type: 'entrant', entryId: 'e2' }),
       refFixture('r2', 'm2', { type: 'winner-of', matchId: 'm1' }, { type: 'entrant', entryId: 'e2' }),
     ],
+    resultVersions: [],
+    standings: [],
+    capturedAt: NOW,
   };
 }
 

@@ -71,7 +71,7 @@ test.describe('corruption recovery and newer-schema refusal', () => {
     await expect(page.locator('main h1')).toContainText('Run your club here');
 
     const fresh = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), CLUB_DB_KEY);
-    expect(fresh.schemaVersion).toBe(2);
+    expect(fresh.schemaVersion).toBe(3);
     expect(fresh.players).toEqual([]);
     expect(fresh.matches).toEqual([]);
     expect(fresh.events).toEqual([]);

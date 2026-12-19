@@ -34,7 +34,7 @@ function ok<T>(result: CommandResult<T>): Extract<CommandResult<T>, { ok: true }
   return result;
 }
 
-const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 3, winByTwo: false, bestOf: 3 };
+const SCORING: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 3 };
 
 function dbWithPlayers(): ClubDatabase {
   const db = freshDb();
@@ -64,13 +64,9 @@ function rally(db: ClubDatabase, matchId: string, winner: 'A' | 'B') {
 
 function finishQuickMatch(db: ClubDatabase, matchId: string): ClubDatabase {
   let next = db;
-  next = rally(next, matchId, 'A').db;
-  next = rally(next, matchId, 'A').db;
-  next = rally(next, matchId, 'A').db; // game 1
+  for (let i = 0; i < 11; i += 1) next = rally(next, matchId, 'A').db; // game 1
   next = ok(scoreMatch(next, { matchId, action: { type: 'start-next-game' } }, ctx())).db;
-  next = rally(next, matchId, 'A').db;
-  next = rally(next, matchId, 'A').db;
-  next = rally(next, matchId, 'A').db; // match over
+  for (let i = 0; i < 11; i += 1) next = rally(next, matchId, 'A').db; // match over
   return next;
 }
 
@@ -104,8 +100,8 @@ describe('match commands (M4)', () => {
   });
 
   it('maps PRD categories to rating eligibility', () => {
-    expect(defaultRatingEligibility('open-play').eligible).toBe(true);
-    for (const category of ['standalone', 'friendly', 'practice', 'external-tournament', 'event', 'tournament'] as const) {
+    // Eligibility is derived at completion; a scheduled match is never eligible.
+    for (const category of ['open-play', 'standalone', 'friendly', 'practice', 'external-tournament', 'event', 'tournament'] as const) {
       expect(defaultRatingEligibility(category).eligible, category).toBe(false);
     }
   });
@@ -270,14 +266,14 @@ describe('match commands (M4)', () => {
       ...created.db,
       matches: created.db.matches.map((match) => ({ ...match, scoring: { ...match.scoring, bestOf: 2 } })),
     };
-    // Structurally valid database; only the engine rules reject the setting.
-    expect(validateClubDatabase(broken)).toEqual([]);
+    // The v3 validator rejects the unapproved preset; the engine rules also reject it.
+    expect(validateClubDatabase(broken).length).toBeGreaterThan(0);
     const before = JSON.stringify(broken);
 
     const outcome = startMatch(broken, { matchId: created.value, firstServer: 'A' }, ctx());
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
-    expect(outcome.issues.some((issue) => /Best-of/.test(issue.message))).toBe(true);
+    expect(outcome.issues.some((issue) => /Best-of|approved scoring presets/.test(issue.message))).toBe(true);
     expect(JSON.stringify(broken)).toBe(before);
     expect(broken.liveMatchSnapshots).toEqual([]);
     expect(broken.matches[0].status).toBe('scheduled');
@@ -371,17 +367,19 @@ describe('match commands (M4)', () => {
   });
 
   it('completes a valid high best-of match without an arbitrary game cap', () => {
-    const scoring: ScoringConfig = { mode: 'side-out', targetScore: 1, winByTwo: false, bestOf: 101 };
+    const scoring: ScoringConfig = { mode: 'side-out', targetScore: 11, winByTwo: true, bestOf: 5 };
     const created = createDoubles(dbWithPlayers(), scoring);
     let current = ok(startMatch(created.db, { matchId: created.value, firstServer: 'A' }, ctx())).db;
-    for (let game = 1; game <= 51; game += 1) {
-      current = ok(scoreMatch(current, { matchId: created.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
-      if (game < 51) {
+    for (let game = 1; game <= 3; game += 1) {
+      for (let point = 0; point < 11; point += 1) {
+        current = ok(scoreMatch(current, { matchId: created.value, action: { type: 'rally', winner: 'A' } }, ctx())).db;
+      }
+      if (game < 3) {
         current = ok(scoreMatch(current, { matchId: created.value, action: { type: 'start-next-game' } }, ctx())).db;
       }
     }
     const completed = ok(completeMatch(current, { matchId: created.value }, ctx()));
-    expect(completed.db.matches[0].games).toHaveLength(51);
+    expect(completed.db.matches[0].games).toHaveLength(3);
     expect(completed.db.matches[0].winner).toBe('A');
     expect(completed.db.liveMatchSnapshots).toEqual([]);
   });

@@ -2,7 +2,7 @@
 
 **Dinkr is a local-first, offline-capable pickleball club and event management PWA for the host/organizer.** One device manages players, Open Play sessions, traditional side-out match scoring, events, tournaments, club ratings, backups, and recovery — with no backend, accounts, cloud sync, or paid services.
 
-> **Project status (Stage 1):** owner-authorized rules resolving PRD v2.0 §18.1–§18.13 are now permanently documented in [`docs/`](./docs/). Stage 1 changes documentation only; the application remains at baseline commit `904aeb5bc798ca8efdb82e7669acb8a286158bd0`. Documented rules are not yet all implemented — see [Current implementation status](#current-implementation-status) and [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
+> **Project status (Stage 2 complete; release verification pending):** owner-authorized rules are documented in [`docs/`](./docs/) and the Stage 2 implementation is complete in the working tree. The schema is **v3** with a tested v2→v3 migration, the `dinkr-rating-v1` formula/replay, approved scoring presets, event waitlists/offers/guests, recurring Open Play series, weighted matchmaking, and all tournament formats and host flows. GitHub Pages production verification remains pending deployment authorization; see [Current implementation status](#current-implementation-status) and [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 
 ## Run it
 
@@ -39,7 +39,7 @@ Start with [`AGENTS.md`](./AGENTS.md) (mandatory instructions for future AI codi
 | [`docs/TOURNAMENTS.md`](./docs/TOURNAMENTS.md) | Seeding, pools, formats (RR/Swiss/SE/DE/consolation), ops, scheduling/rest, snapshots |
 | [`docs/OPEN_PLAY.md`](./docs/OPEN_PLAY.md) | Open Play sessions, courts/rotation, recurring occurrences and edit scopes |
 | [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Stack, repo map, commands/transactions, current baseline vs Stage 2 guidance |
-| [`docs/DATA_MODEL.md`](./docs/DATA_MODEL.md) | Current schema v2 and target schema/migration requirements |
+| [`docs/DATA_MODEL.md`](./docs/DATA_MODEL.md) | Current schema v3, v2→v3 migration and data-model requirements |
 | [`docs/BACKUP_AND_RECOVERY.md`](./docs/BACKUP_AND_RECOVERY.md) | Storage safety, backup/restore rollback, corruption recovery, versioned migrations |
 | [`docs/DECISION_LOG.md`](./docs/DECISION_LOG.md) | Permanent record of owner decisions and deterministic interpretations |
 | [`docs/DEVELOPMENT_GUIDE.md`](./docs/DEVELOPMENT_GUIDE.md) | Workflow, architecture rules, Stage 2 sequence, testing/quality gates |
@@ -54,25 +54,20 @@ Start with [`AGENTS.md`](./AGENTS.md) (mandatory instructions for future AI codi
 
 ## Current implementation status
 
-At baseline `904aeb5` (unchanged by Stage 1 documentation):
+Stage 2 is implemented and verified locally in the working tree:
 
 **Working foundations**
 - Vite + React 19 + TypeScript PWA with hash routing (`#/dashboard`, `#/players`, `#/open-play`, `#/ratings`, `#/events`, `#/tournaments`, `#/settings`), installable offline shell, prompt-only updates protecting in-progress scoring.
-- Empty first launch and validated schema-v2 local database (`dinkr.club.v2`) with safety/rescue copies, stale-save protection, format-2 backup export/restore with rollback, and legacy format-1 rejection without data changes.
+- Empty first launch and validated **schema-v3** local database (single document, historical key `dinkr.club.v2`) with safety/rescue copies, stale-save protection, format-2 backup export/restore with rollback, legacy format-1 rejection, and an in-memory v2→v3 migration that persists once with read-back verification.
 - Player directory/divisions/settings, derived player summaries, and dashboard from real records.
-- Open Play sessions, attendance state changes, manual assignment/proposal validation, independent court boards, pure traditional side-out scoring engine with live snapshots, pause/resume/undo, and result completion.
-- Events CRUD with basic participants/check-in/attendance; tournaments draft/entries/manual seeds, deterministic Round Robin generation, manual court/queue scheduling with conflict validation, result versions/standings (ties flagged); rating ledger/classification/initial assessment display infrastructure.
+- Open Play sessions, attendance state changes, manual assignment, weighted automatic matchmaking, independent court boards, pure traditional side-out scoring engine with live snapshots, pause/resume/undo, rating application with replay/supersession.
+- Events with registration windows, confirmed-only capacity, monotonic waitlists, two-hour promotion offers, guests, and separate attendance; recurring Open Play series with rolling generation and scoped edits; tournament draft/entries/manual seeds, every supported format (Round Robin, Pool Play with qualification and championship stage, single/double elimination with Grand Final Reset, consolation, Swiss), tournament operations, rest-aware scheduling with SC-3 suggestions, snapshots with retention/restore, and bracket visualization; host settings for rating parameters and club defaults.
 
-**Documented for Stage 2 implementation (not yet complete in the app)**
-- Rating formula application, match-derived ledger entries, supersession and chronological replay.
-- Automatic weighted matchmaking, exact-tie host selection, lock-aware regeneration, waiting/reset semantics.
-- Enforced owner scoring presets/defaults and distinct administrative forfeit/walkover result kinds.
-- Event registration windows, confirmed-only capacity enforcement, waitlist positions, 2-hour promotion offers, guest records, separate attendance history.
-- Pools, Single/Double Elimination, Consolation, Swiss, tournament operations (grace/withdrawals/replacements/walk-ins/disqualification), rest-aware scheduling, snapshot retention/restore.
-- Recurring Open Play occurrences with edit scopes/cancellation exceptions.
-- New schema/migration for expanded entities, plus all corresponding automated tests.
+**Remaining (release verification only)**
+- GitHub Pages production verification requires an owner-authorized deployment.
+- Two requirements remain PARTIAL: tournament convenience defaults in Settings (no approved default values exist; formats and rules are configured explicitly per tournament) and historical replay under edited rating parameters (the protected preview/snapshot/audit workflow is not implemented; correction replay under per-match snapshots is).
 
-Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and the topical docs for exact current-vs-required details. Nothing in this repository claims documented rules are already implemented in Stage 1.
+Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and the topical docs for exact current-vs-required details. Do not present a pure domain helper as a completed user-facing feature.
 
 ## Rule highlights
 

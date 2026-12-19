@@ -15,6 +15,15 @@ function Issues({ issues }: { issues: CommandIssue[] }) {
   );
 }
 
+/** ISO timestamp -> local datetime-local input value. */
+function toLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /** Manual court and queue assignment. No rest optimization or auto-scheduling. */
 export default function ScheduleMatchDialog({
   db,
@@ -31,6 +40,9 @@ export default function ScheduleMatchDialog({
 }) {
   const [courtId, setCourtId] = useState(match.courtId ?? "");
   const [order, setOrder] = useState(match.scheduledOrder?.toString() ?? "");
+  const [startAt, setStartAt] = useState(toLocalInput(match.scheduledStartAt));
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideActor, setOverrideActor] = useState("");
   const [issues, setIssues] = useState<CommandIssue[]>([]);
   const courts = tournament.courtIds
     .map((id) => db.courts.find((court) => court.id === id))
@@ -42,7 +54,14 @@ export default function ScheduleMatchDialog({
     const outcome = runCommand((current) =>
       scheduleTournamentMatch(
         current,
-        { matchId: match.id, courtId: courtId || null, scheduledOrder: order.trim() ? Number(order) : null },
+        {
+          matchId: match.id,
+          courtId: courtId || null,
+          scheduledOrder: order.trim() ? Number(order) : null,
+          scheduledStartAt: startAt ? new Date(startAt).toISOString() : null,
+          restOverrideReason: overrideReason.trim() || undefined,
+          restOverrideActor: overrideActor.trim() || undefined,
+        },
         createCommandContext(),
       ),
     );
@@ -76,9 +95,22 @@ export default function ScheduleMatchDialog({
           <label htmlFor="schedule-order">Queue position (optional)</label>
           <input id="schedule-order" type="number" min={0} step={1} value={order} onChange={(event) => setOrder(event.target.value)} />
         </div>
+        <div className="field">
+          <label htmlFor="schedule-start">Scheduled start (optional)</label>
+          <input id="schedule-start" type="datetime-local" value={startAt} onChange={(event) => setStartAt(event.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="schedule-override">Rest override reason (emergency only)</label>
+          <input id="schedule-override" value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="schedule-actor">Override administrator (optional)</label>
+          <input id="schedule-actor" value={overrideActor} onChange={(event) => setOverrideActor(event.target.value)} />
+        </div>
         <p className="muted module-note">
           Manual scheduling only (§10.12). Matches sharing a queue position are simultaneous, so a player or court
-          cannot appear twice in the same position. Rest optimization remains blocked by §18.10.
+          cannot appear twice in the same position. When a start time is set, both default rest rules are checked
+          (15 minutes and one intervening completed match); overriding requires a recorded reason and is audited.
         </p>
         <Issues issues={issues} />
         <div className="dialog-actions">

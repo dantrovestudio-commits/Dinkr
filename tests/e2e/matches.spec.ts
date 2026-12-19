@@ -30,9 +30,9 @@ async function recordDoublesMatch(page: Page) {
   await dialog.getByLabel('Side A player 2').selectOption('p2');
   await dialog.getByLabel('Side B player 1').selectOption('p3');
   await dialog.getByLabel('Side B player 2').selectOption('p4');
-  await dialog.getByLabel('Target score').fill('3');
+  await dialog.getByLabel('Target score').fill('11');
   await dialog.getByLabel('Best of').fill('3');
-  await dialog.getByLabel('Win by two').selectOption('no');
+  await dialog.getByLabel('Win by two').selectOption('yes');
   await dialog.getByRole('button', { name: 'Start match' }).click();
   await expect(dialog).toHaveCount(0);
 }
@@ -94,13 +94,12 @@ test.describe('M4 match engine in the browser', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // Finish game 1 (already 1 point) and game 2, then confirm the result.
-    await pointA(page).click();
-    await pointA(page).click();
+    for (let i = 0; i < 10; i += 1) await pointA(page).click();
     await expect(page.locator('.game-banner')).toContainText('take Game 1');
     await expect(pointA(page)).toBeDisabled();
     await page.getByRole('button', { name: 'Start Game 2' }).click();
     await expect(scoreA(page)).toHaveText('0');
-    for (let i = 0; i < 3; i += 1) await pointA(page).click();
+    for (let i = 0; i < 11; i += 1) await pointA(page).click();
     await expect(page.locator('.game-banner')).toContainText('win the match');
     await page.getByRole('button', { name: 'Confirm result' }).click();
 

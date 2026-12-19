@@ -9,8 +9,10 @@ import type { ClubDatabase, Match, OpenPlaySessionStatus, SideId } from "../../d
 import Dialog from "../Dialog";
 import MatchHost from "../matches/MatchHost";
 import AttendancePanel from "./AttendancePanel";
+import SessionSeriesCard from "./SessionSeriesCard";
 import SessionCourtBoard from "./SessionCourtBoard";
 import MatchmakingReadinessCard from "./MatchmakingReadinessCard";
+import MatchmakingActionsCard from "./MatchmakingActionsCard";
 import SessionSummaryCard from "./SessionSummaryCard";
 import { Issues } from "./openPlayUi";
 import { formatSessionDate, formatTimeRange, formatTimestamp } from "./sessionFormat";
@@ -248,6 +250,7 @@ export default function SessionDetail({
         </section>
 
         <AttendancePanel db={db} sessionId={session.id} runCommand={runCommand} />
+        <SessionSeriesCard db={db} sessionId={session.id} runCommand={runCommand} />
 
         <section className="card card-pad" aria-label="Session matches">
           <div className="eyebrow">Matches</div>
@@ -279,6 +282,7 @@ export default function SessionDetail({
         </section>
 
         <SessionSummaryCard db={db} sessionId={session.id} />
+        <MatchmakingActionsCard db={db} sessionId={session.id} runCommand={runCommand} />
         <MatchmakingReadinessCard db={db} sessionId={session.id} />
       </div>
 
